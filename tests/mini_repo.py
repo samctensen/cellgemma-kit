@@ -193,6 +193,29 @@ def _swap_first_two_genes(obj: dict[str, Any]) -> dict[str, Any]:
     return obj
 
 
+def _drop_genes_key(obj: dict[str, Any]) -> dict[str, Any]:
+    del obj["k562"]["genes"]
+    return obj
+
+
+def _ragged_expression(obj: dict[str, Any]) -> dict[str, Any]:
+    """The first k562 cell has one value fewer than there are genes."""
+    obj["k562"]["cells"][0]["expression"].pop()
+    return obj
+
+
+def _duplicate_symbol(obj: dict[str, Any]) -> dict[str, Any]:
+    """Gene two becomes a lowercase copy of gene one: distinct as written, equal once uppercased."""
+    genes: list[str] = obj["k562"]["genes"]
+    genes[1] = genes[0].lower()
+    return obj
+
+
+def _negative_value(obj: dict[str, Any]) -> dict[str, Any]:
+    obj["k562"]["cells"][0]["expression"][0] = -1.0
+    return obj
+
+
 def _swap_first_two_keys(obj: dict[str, float]) -> dict[str, float]:
     """mean_delta key order now disagrees with the controls genes (same set)."""
     items = list(obj.items())
@@ -230,6 +253,10 @@ _CORRUPTIONS: Mapping[str, Callable[[Path], None]] = {
     "kg_not_a_mapping": lambda r: _edit_json(r / _KG, _kg_as_list),
     "controls_missing_cells_key": lambda r: _edit_json(r / _CONTROLS, _drop_cells_key),
     "controls_gene_order_mismatch": lambda r: _edit_json(r / _CONTROLS, _swap_first_two_genes),
+    "controls_missing_genes_key": lambda r: _edit_json(r / _CONTROLS, _drop_genes_key),
+    "controls_ragged_expression": lambda r: _edit_json(r / _CONTROLS, _ragged_expression),
+    "controls_duplicate_symbol": lambda r: _edit_json(r / _CONTROLS, _duplicate_symbol),
+    "controls_negative_value": lambda r: _edit_json(r / _CONTROLS, _negative_value),
     "mean_delta_gene_order_mismatch": lambda r: _edit_json(
         r / _K562 / "mean_delta_global.json", _swap_first_two_keys
     ),

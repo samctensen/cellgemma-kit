@@ -37,7 +37,15 @@ class AssetSchemaError(AssetError):
 
 
 class NoBundledControlsError(AssetError):
-    """A bundled control cell was requested from a decoder that ships none."""
+    """A bundled control cell was requested from a dataset that ships none."""
+
+    def __init__(self, dataset: str, *, available: tuple[str, ...]) -> None:
+        self.dataset = dataset
+        self.available = available
+        super().__init__(
+            f"No bundled control cells for {dataset!r}; "
+            f"datasets that ship controls: {', '.join(available) or 'none'}"
+        )
 
 
 class UnknownDecoderError(CellGemmaKitError):
