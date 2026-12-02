@@ -8,7 +8,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal, get_args
+from typing import Literal, assert_never, get_args
 
 from cellgemma_kit.errors import PerturbationFormatError
 from cellgemma_kit.genes import normalize_symbol
@@ -228,7 +228,16 @@ def modalities_of(p: Perturbation) -> frozenset[Modality]:
 
 
 def contains_raw(p: Perturbation) -> bool:
-    """True for a RawPerturbation or a Combination with a Raw part (an unvalidated prompt)."""
-    if isinstance(p, Combination):
-        return any(isinstance(part, RawPerturbation) for part in p.parts)
-    return isinstance(p, RawPerturbation)
+    """True for a RawPerturbation or a Combination holding one, at any depth (unvalidated prompt).
+
+    Exhaustive: adding a Perturbation type without handling it here fails pyright.
+    """
+    match p:
+        case RawPerturbation():
+            return True
+        case Combination(parts=parts):
+            return any(contains_raw(part) for part in parts)
+        case SmallMolecule() | GeneKnockdown() | GeneActivation() | Cytokine() | Clinical():
+            return False
+        case _:
+            assert_never(p)

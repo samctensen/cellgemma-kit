@@ -226,3 +226,10 @@ def test_contains_raw_detects_bare_and_combined_raw() -> None:
 def test_contains_raw_is_false_for_fully_typed_perturbations() -> None:
     assert not contains_raw(GeneKnockdown("MYC"))
     assert not contains_raw(Combination((GeneKnockdown("MYC"), _drug())))
+
+
+def test_contains_raw_sees_through_nesting_that_construction_forbids() -> None:
+    inner = Combination((GeneKnockdown("A"), RawPerturbation("x", "clinical")))
+    outer = Combination((GeneKnockdown("B"), GeneKnockdown("C")))
+    object.__setattr__(outer, "parts", (inner, GeneKnockdown("D")))  # bypass the nesting ban
+    assert contains_raw(outer)
