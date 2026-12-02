@@ -695,7 +695,30 @@ Deliberately **not** validated: whether the gene being knocked down is expressed
 - Golden tests pin whole prompts (section 7).
 - `RawPerturbation` skips the perturbation-specific checks but not the structural ones, and sets `validated=False`, which flows to `Provenance.prompt_validated`.
 
-Ranking uses a stable descending sort (ties broken by gene index) so prompts are reproducible across NumPy versions. The card uses `np.argsort(v)[::-1]` [card-summary], whose tie order is unspecified; this is a deliberate, tiny deviation, and the golden test in section 7 measures whether it ever changes a real prompt.
+> **Withdrawn in Task 11 — the measurement this paragraph asked for came back against it.**
+> The original text proposed a stable descending sort with ties broken by gene index, so
+> prompts would be reproducible across NumPy versions, and called it "a deliberate, tiny
+> deviation" whose effect the golden test would measure. It measured it:
+>
+> ```
+> k562:  100/100 cells where the two orderings differ
+> tahoe: 100/100 cells where the two orderings differ
+> ```
+>
+> **Every single real cell.** Expression vectors are full of repeated small values, so ties
+> at the top-1000 boundary are ubiquitous rather than rare. The deviation would have changed
+> the `Source:` line of every prompt the library ever built, and none of them would have
+> matched what Google's code produces.
+>
+> `ranked_gene_sentence` therefore uses the card's `np.argsort(v)[::-1]` verbatim. Tie order
+> is NumPy's and is formally unspecified: it matches on numpy 2.5.5 arm64 and is unverified
+> on other builds or architectures. That residual risk is real but strictly smaller than
+> being wrong everywhere by construction, and the 200-cell `prompt_sentence` network test is
+> the tripwire — it compares against Google's own precomputed strings, so a NumPy change in
+> tie order fails it loudly.
+>
+> The lesson generalises: "reproducible across versions" sounded like a free improvement and
+> was a rewrite of the thing we were trying to reproduce.
 
 ### 6.3 Caught after generation
 
@@ -767,7 +790,21 @@ Most consequential first. Each has the default this design assumes if unanswered
 
 4. **Will this be published (PyPI, public repo)?** Affects vendoring the real `k562` weights into test fixtures (permitted under Apache 2.0, but a choice), the "unofficial, not affiliated with Google" wording a name containing "CellGemma" needs, and how much documentation counts as done. *Default: private repo, built to be publishable.*
 
-5. **Are the three deliberate deviations from the card's snippet acceptable?** (a) Stable tie-breaking in gene ranking, where the card's `np.argsort(v)[::-1]` leaves tie order unspecified; (b) first-occurrence-wins for duplicate output genes, where the card's fancy-index assignment silently lets the *last* win; (c) treating a dataset gene missing from `mean_delta_global.json` as zero and raising below 0.99 coverage, where the card raises `KeyError` on the first one. *Default: yes to all three, with the golden test reporting whether tie-breaking ever changes a real prompt.* The alternative is bug-for-bug compatibility, which would make the goldens trivially green but ship the card's silent-failure behaviour to callers.
+5. **Are the three deliberate deviations from the card's snippet acceptable?** (a) Stable tie-breaking in gene ranking; (b) first-occurrence-wins for duplicate output genes, where the card's fancy-index assignment silently lets the *last* win; (c) treating a dataset gene missing from `mean_delta_global.json` as zero and raising below 0.99 coverage, where the card raises `KeyError` on the first one. *Default: yes to all three, with the golden test reporting whether tie-breaking ever changes a real prompt.*
+
+   > **Resolved — only (b) survives.** Sam approved all three. Two were then withdrawn on
+   > evidence rather than opinion:
+   >
+   > - **(a) withdrawn in Task 11.** The golden test did the job it was asked to do and
+   >   reported that stable tie-breaking changes the `Source:` line of **200 of 200** real
+   >   cells. See §6.2. The card's `np.argsort(v)[::-1]` is used verbatim.
+   > - **(c) deleted in Task 0 (ruling R3).** Once the gene list was found to *be* the
+   >   `mean_delta_global.json` key list, a gene could not be absent from it, so the
+   >   coverage concept and its floor were unreachable by construction.
+   >
+   > **(b) stands**, and is the one place the kit deliberately behaves better than the card:
+   > an earlier rank is the stronger call, so keeping the first occurrence of a duplicated
+   > gene is right where the card's last-wins is an accident of `numpy` fancy indexing.
 
 ---
 
@@ -785,7 +822,7 @@ worth doing but is now mostly about the JSON files, not the card.
 | 4 | Full 40-char SHA for `DEFAULT_REVISION` | Short hash `6212145` only | ❌ To capture |
 | 5 | Preamble text, exact bytes | **Now reproduced verbatim in section 2.2** | ✅ Verified |
 | 6 | Exact separators in body assembly | Three `\n\n`, then a single `\n` before `Target: ` | ✅ Verified |
-| 7 | Cytokine format | Gene symbol, then that gene's KG sentence, **no label prefix** (card: write IFN-γ as `IFNG` plus its sentence) | ⚠️ Prefix resolved; the literal separator (space vs newline) is still not shown |
+| 7 | Cytokine format | **The KG sentence alone** — it already begins with the symbol. See below. | ⚠️ Well-evidenced but unprovable; no golden exists for cytokine |
 | 8 | Clinical format | Plain-text treatment name, **no label prefix** | ⚠️ Confirmed in prose; no worked example |
 | 9 | Combination separator | Each part in full, one after another; a dual knockdown is two `Gene knockdown:` entries in a row | ⚠️ Confirmed in prose; literal separator still assumed newline |
 | 10 | `norman` prompt prefix | Card confirms Norman is CRISPR **activation** yet documents only `Gene knockdown:`. The tension is real, not a misreading. | ❌ Genuinely open — ask Google or test empirically |
@@ -837,6 +874,30 @@ for stage 2:
 - **Task 8:** this confirms the raw-count ceiling. The largest real value is 6.66, so a
   ceiling of 15 has roughly an order of magnitude of headroom while still rejecting
   unlogged CP10k data.
+
+### Row 7 in detail — the cytokine format, and what the KG sentences actually look like
+
+The card says to "write IFN-γ as `IFNG` plus its sentence", which reads as concatenation.
+Inspecting the real `kg_sentences.json` shows why it probably is not:
+
+```
+IFNG: 'IFNG\nIFNG functional IFNGR1\nIFNG functional IFNGR2\nIFNG function…'
+TNF:  'TNF\nTNF functional TNFRSF1A\nTNF functional NFKB1\nTNF functional …'
+IL6:  'IL6\nIL6 functional IL2\nIL6 functional IL6R\nIL6 functional IL6ST\n…'
+```
+
+Two things neither the card nor the brief mentioned. **The sentence's first line *is* the
+bare symbol**, so literal concatenation yields `IFNG\nIFNG\nIFNG functional …` with the
+symbol duplicated. And **KG sentences are multi-line**, which is why the prompt body
+contains newlines inside the perturbation section and why `build_prompt`'s structural
+re-parse cannot simply split on `\n`.
+
+The kit therefore renders the sentence alone. The card's wording most plausibly means
+"use the symbol form `IFNG` rather than the display name IFN-γ, and its sentence" — not
+string concatenation. This is **evidence, not proof**: no cytokine golden exists, the
+preprint has no worked example, and the two decoders affected are `parse` and `dong`.
+It is one line to flip if a cytokine golden ever becomes available, and Task 19's GPU run
+is the natural place to test both forms against the model.
 
 Also noted from the raw card, not previously flagged: the YAML frontmatter declares `base_model: google/gemma-4-E4B-it`
 (the instruction-tuned checkpoint) while the body prose links the base `gemma-4-E4B`. Nothing in this design depends on
