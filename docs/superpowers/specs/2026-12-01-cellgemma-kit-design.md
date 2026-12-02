@@ -298,7 +298,7 @@ class ParseReport:
     unknown: tuple[str, ...]               # well-formed +/-SYMBOL not in the dataset gene list
     malformed: tuple[str, ...]             # tokens with no leading + or -
     duplicates: tuple[str, ...]            # same gene, same sign, seen again (later ones dropped)
-    sign_conflicts: tuple[str, ...]        # same gene with both signs (first occurrence kept)
+    sign_conflicts: tuple[str, ...]        # same gene with both signs (first occurrence kept — deviation (d))
     truncated: bool                        # finish_reason == "length"
     @property
     def kept_fraction(self) -> float: ...
@@ -827,6 +827,35 @@ Most consequential first. Each has the default this design assumes if unanswered
    > **(b) stands**, and is the one place the kit deliberately behaves better than the card:
    > an earlier rank is the stronger call, so keeping the first occurrence of a duplicated
    > gene is right where the card's last-wins is an accident of `numpy` fancy indexing.
+   >
+   > **(d) added in Task 12 — sign conflicts.** The implementer found a fourth divergence
+   > the design had not noticed it was specifying. When the model emits a gene with *both*
+   > signs, the card builds every up row and then every down row, so at
+   > `residual_vec[idxs] = deltas` the **down** call always wins. The kit keeps the
+   > **first emission**, whichever sign that is.
+   >
+   > Kept, for consistency rather than parity: a caller told "the first occurrence wins"
+   > should not need a footnote saying "except when the signs differ, in which case the
+   > down one wins regardless of order". The card's behaviour here is an artefact of loop
+   > order, not a decision. The divergence is tightly bounded — Task 12 verified that
+   > `decoder_n_up` and `decoder_n_down` still match the card exactly, so every decoder
+   > *feature* is identical and only the residual value at one gene differs, in the
+   > pathological case where the model contradicts itself. `ParseReport.sign_conflicts`
+   > names the gene, so it is never silent.
+
+**Correction to the counts property.** The design and brief said the `ParseReport` counts
+sum to `n_tokens` over four buckets. They do not: `sign_conflicts` is a fifth bucket and
+the identity is false without it — `"+MYC -MYC"` is the smallest counterexample. Task 12
+tested the five-bucket sum over arbitrary token soup with `hypothesis`.
+
+**A field-naming hazard worth keeping.** `len(response.up)` is **not** the `n_up` the
+decoder wants. Duplicates and sign-conflicted tokens are dropped from `calls` but still
+take a rank and still count toward the card's `len(up)`. `ParseReport` therefore exposes
+`decoder_n_up` / `decoder_n_down` separately, and Task 13 must use those. Verified:
+
+```
+'+MYC +MYC +EGFR'  card n_up=3  decoder_n_up=3  len(r.up)=2   EGFR keeps rank 2
+```
 
 ---
 
