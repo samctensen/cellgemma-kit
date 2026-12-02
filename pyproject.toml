@@ -40,6 +40,12 @@ line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
 
+[tool.ruff.format]
+# Markdown is not ours to reformat. Running `ruff format` repo-wide twice churned the
+# spec and plan by reflowing the Python blocks inside them, and once rewrote
+# scripts/capture_fixtures.py, whose code is asserted byte-identical to upstream.
+exclude = ["docs/**", "scripts/capture_fixtures.py"]
+
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
