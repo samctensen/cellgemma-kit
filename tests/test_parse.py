@@ -385,12 +385,14 @@ def test_an_inconsistent_hand_built_response_is_refused(
         build()
 
 
-def test_decoder_features_are_shorter_than_the_cards_matrix_map_outputs_by_rank() -> None:
+def test_decoder_features_drop_the_duplicate_row_and_each_row_keeps_its_cards_rank() -> None:
     text = "+MYC +MYC +EGFR -TP53"
     r = _quiet(text, "stop")
     card = _card_feature_rows(text)
+    features = r.decoder_features()
     assert len(card) == 4
-    assert len(r.decoder_features()) == 3
-    position = {(c.direction, c.rank): i for i, c in enumerate((*r.up, *r.down))}
-    # EGFR is card row 2 (rank 2 in up) but features row 1; TP53 is card row 3 but features row 2.
-    assert position == {(1, 0): 0, (1, 2): 1, (-1, 0): 2}
+    assert len(features) == 3
+    # n_up is 3 because the duplicate counts; EGFR keeps card rank 2, not 1; one down call.
+    assert features == ((1.0, 0.0, 3.0, 1.0), (1.0, 2.0, 3.0, 1.0), (0.0, 0.0, 3.0, 1.0))
+    # Rows are the card's rows minus the dropped duplicate (card row 1), in the card's order.
+    assert [list(f) for f in features] == [card[0], card[2], card[3]]
