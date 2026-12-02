@@ -49,8 +49,25 @@ def _schema_error(name: str, problem: str) -> AssetSchemaError:
     return AssetSchemaError(f"decoder {name!r}: {_mean_delta_path(name)} {problem}")
 
 
-def _read_mean_delta(source: AssetSource, name: str) -> tuple[GeneIndex, npt.NDArray[np.float32]]:
-    """The decoder's gene index (file key order, uppercased) and aligned shift vector."""
+@dataclass(frozen=True, eq=False)
+class MeanDelta:
+    """A mean-shift vector tagged with the file it was read from.
+
+    Only ``_read_mean_delta`` makes one from data: ``origin`` is the repo-relative path it
+    actually opened, so a vector copied from another decoder's context carries that decoder's
+    path and a context refuses it. A bare array could not say where it came from, and all
+    four 18,238-gene decoders are the same length.
+    """
+
+    values: npt.NDArray[np.float32]
+    origin: str
+
+    def __len__(self) -> int:
+        return len(self.values)
+
+
+def _read_mean_delta(source: AssetSource, name: str) -> tuple[GeneIndex, MeanDelta]:
+    """The decoder's gene index (file key order, uppercased) and its tagged shift vector."""
     filename = _mean_delta_path(name)
     path = source.path(filename)
 
@@ -76,7 +93,7 @@ def _read_mean_delta(source: AssetSource, name: str) -> tuple[GeneIndex, npt.NDA
         raise _schema_error(name, f"has an unusable gene list ({exc})") from exc
     shifts = np.asarray(values, dtype=np.float64).astype(np.float32)
     shifts.setflags(write=False)
-    return genes, shifts
+    return genes, MeanDelta(shifts, filename)
 
 
 def _first_difference(left: tuple[str, ...], right: tuple[str, ...]) -> int | None:
@@ -97,7 +114,7 @@ class DecoderContext:
     spec: DecoderSpec
     source: AssetSource = field(repr=False)
     genes: GeneIndex
-    mean_delta: npt.NDArray[np.float32]
+    mean_delta: MeanDelta
     decoder: ExpressionDecoder = field(repr=False)
     _opened: list[ControlStore] = field(default_factory=list[ControlStore], init=False, repr=False)
 
@@ -108,6 +125,13 @@ class DecoderContext:
             problem = (
                 f"the decoder weights were loaded for {self.decoder.dataset!r}, not {name!r}; "
                 f"every decoder is the same width, so a mix would predict plausibly and wrongly"
+            )
+            raise ContextPartsMismatchError(name, problem=problem)
+        if self.mean_delta.origin != _mean_delta_path(name):
+            problem = (
+                f"the mean-delta vector was read from {self.mean_delta.origin!r}, not "
+                f"{_mean_delta_path(name)!r}; every decoder's vector can be the same length, "
+                f"so a mix would shift every value by another dataset's offsets"
             )
             raise ContextPartsMismatchError(name, problem=problem)
         if len(self.genes) != len(self.mean_delta):
@@ -172,7 +196,7 @@ class DecoderContext:
             raise ContextMismatchError(
                 self.spec.name, expected=self.genes.fingerprint, actual=cell.genes.fingerprint
             )
-        return np.maximum(cell.expression + self.mean_delta, np.float32(0.0))
+        return np.maximum(cell.expression + self.mean_delta.values, np.float32(0.0))
 
 
 def load_context(decoder: str, *, source: AssetSource | None = None) -> DecoderContext:

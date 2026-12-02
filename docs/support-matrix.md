@@ -81,6 +81,13 @@ True when measured; nothing in this repository would notice if they stopped bein
   baseline. `profile_from_anndata(counts=True)` refuses them without `target_sum=`. The measured
   size comes from the first bundled control; a network-tier test checks that all 100 cells of each
   dataset still share one size and that it is the one the error message quotes.
+- **The gene list of the other eleven decoders.** The kit takes each decoder's gene list to be
+  the key order of its `mean_delta_global.json`, uppercased. That rule was cross-checked against
+  an independent record (the bundled controls' own gene list) for `k562` and `tahoe` only, where
+  set and order agreed exactly. For the other eleven the check cannot run, and seven of them have
+  non-uppercase keys the kit folds. If the order or the folding is wrong for one of them, every
+  prompt for it lists the wrong symbols against the right values, with no error raised.
+  Network-tier tests confirm all thirteen decoders load, not that their gene order is right.
 - **Only `uM` concentrations** have been shown in the training prompts; other units are refused.
 - **Sampled output is not reproducible across runners.** Greedy decoding
   (`GenerationConfig(do_sample=False)`) is the only setting where two runs should agree, and

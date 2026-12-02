@@ -1,4 +1,5 @@
 import re
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
@@ -12,7 +13,7 @@ from cellgemma_kit import prompt as prompt_module
 from cellgemma_kit.assets.kg import KGStore
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.constants import PREAMBLE
-from cellgemma_kit.context import DecoderContext, load_context
+from cellgemma_kit.context import DecoderContext, MeanDelta, load_context
 from cellgemma_kit.decoder import ExpressionDecoder
 from cellgemma_kit.errors import (
     CellGemmaKitWarning,
@@ -58,7 +59,10 @@ def _as(name: str, base: DecoderContext) -> DecoderContext:
         src.path("decoders/k562/model.safetensors"),
         dataset=name,
     )
-    return DecoderContext(DECODERS[name], src, base.genes, base.mean_delta, network)
+    # The mini k562 vector, explicitly retagged: this helper builds a context for ``name`` on
+    # purpose from another decoder's pieces, which is what the real constructor refuses.
+    shifts = MeanDelta(base.mean_delta.values, f"decoders/{name}/mean_delta_global.json")
+    return DecoderContext(DECODERS[name], src, base.genes, shifts, network)
 
 
 @pytest.fixture
@@ -549,6 +553,21 @@ def test_prompt_cannot_be_edited_through_dataclasses_replace(
     }
     with pytest.raises(TypeError, match="build_prompt"):
         replace(real, **{change: edits[change]})
+
+
+@pytest.mark.parametrize("field", ["origin", "coverage", "label"])
+def test_prompt_cannot_have_its_cell_provenance_edited(
+    field: str, mini_ctx: DecoderContext
+) -> None:
+    # decode reports control_origin from prompt.cell.origin, so the seal must cover it.
+    real = build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx)
+    edits: dict[str, object] = {"origin": "user", "coverage": 0.5, "label": "someone-elses-cell"}
+    assert getattr(real.cell, field) != edits[field]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", CellGemmaKitWarning)  # a user-origin profile warns
+        edited = replace(real.cell, **{field: edits[field]})
+    with pytest.raises(TypeError, match="build_prompt"):
+        replace(real, cell=edited)
 
 
 def test_an_unchanged_copy_of_a_prompt_is_allowed(mini_ctx: DecoderContext) -> None:

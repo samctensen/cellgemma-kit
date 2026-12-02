@@ -21,7 +21,8 @@ class MissingExtraError(CellGemmaKitError):
         suffix = f" ({detail})" if detail else ""
         super().__init__(
             f"This feature needs the '{extra}' extra. "
-            f"Install it with: pip install 'cellgemma-kit[{extra}]'{suffix}"
+            f"Install it from a cellgemma-kit source checkout with: "
+            f"pip install -e '.[{extra}]'{suffix}"
         )
 
 

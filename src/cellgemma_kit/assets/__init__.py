@@ -57,11 +57,13 @@ def warm(
     kg: bool = True,
     source: AssetSource | None = None,
 ) -> tuple[Path, ...]:
-    """Pre-fetch assets so a GPU box or CI image need not fetch on first request.
+    """Pre-fetch and pre-transcode assets, so a GPU box or CI image does neither on first request.
 
     ``decoders`` of ``None`` means all thirteen. Fetches each decoder's three small
     files, ``controls_sample.json`` if any chosen decoder bundles controls, and
-    ``kg_sentences.json`` when ``kg``. Returns the local paths, in fetch order.
+    ``kg_sentences.json`` when ``kg``; then builds the derived stores (``cells.npy`` from the
+    controls, ``kg.sqlite`` from the sentences), idempotently. Returns the fetched local
+    paths, in fetch order.
     """
     if decoders is None:
         names = sorted(DECODERS)
@@ -76,4 +78,11 @@ def warm(
         wanted.append("controls_sample.json")
     if kg:
         wanted.append("kg_sentences.json")
-    return tuple(src.path(filename) for filename in wanted)
+    paths = tuple(src.path(filename) for filename in wanted)
+    from cellgemma_kit.assets.controls import ControlStore  # noqa: PLC0415 (they import this module)
+    from cellgemma_kit.assets.kg import KGStore  # noqa: PLC0415
+    if any(s.has_bundled_controls for s in specs):
+        ControlStore.open(src)
+    if kg:
+        KGStore.open(src)
+    return paths

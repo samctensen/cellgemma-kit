@@ -226,7 +226,6 @@ class DecoderContext:
     revision: str                          # resolved 40-char commit SHA
     genes: GeneIndex
     mean_delta: NDArray[np.float32]        # (G,), aligned to genes
-    mean_delta_coverage: float             # fraction of genes that had an entry in mean_delta_global.json
     decoder: "ExpressionDecoder"
     n_controls: int
 
@@ -639,7 +638,7 @@ ${CELLGEMMA_KIT_CACHE:-${XDG_CACHE_HOME:-~/.cache}/cellgemma-kit}/
 - **Invalidation:** keyed by revision and `SCHEMA`; bumping `SCHEMA` in a kit release rebuilds. No TTLs.
 - **Transcode-time validation**, each failing with `AssetSchemaError`: every dataset has `genes` and `cells`; every cell's `expression` length equals the gene count; symbols are unique after uppercasing; values finite and non-negative.
 
-`load_context` additionally checks that the decoder name exists both as a `decoders/<name>/` directory and as a key in the controls file, and reports `mean_delta_coverage`. What to do with a dataset gene that has no `mean_delta_global` entry (treat as zero, or fail) is **not known** from the card; the design treats it as zero and raises if coverage is below 0.99, pending verification.
+`load_context` additionally checks that the decoder name exists as a `decoders/<name>/` directory. (A paragraph here once described a `mean_delta_coverage` report and a 0.99 floor, and a check against the controls file's keys for every decoder. Both were voided by the Task 0 correction in §4.1 and ruling R3 in §9: the gene list *is* the `mean_delta_global.json` key list, so coverage is 1.0 by construction, and only `k562` and `tahoe` have a controls file to compare against.)
 
 ---
 
@@ -833,7 +832,7 @@ Four tiers. Tiers 1–2 are the default `pytest` run and need neither network no
 - *Decoder parity.* Run the card's torch `ExpressionDecoder` with the real `k562` weights on a handful of fixed synthetic ranked lists; commit inputs and outputs as `.npy`. The NumPy port must match within 1e-5. The real 12 kB weights file can be vendored into the test fixtures (Apache 2.0, with attribution) so this runs offline.
 - A capture script regenerates both when `DEFAULT_REVISION` moves; a diff in the goldens is then a reviewed event rather than a surprise.
 
-**Tier 3 — integration, marked `network`.** Real `HubSource` against the pinned revision: all 13 registry names exist as decoder directories and as keys in `controls_sample.json`; every decoder's config loads; `mean_delta_coverage` is recorded per decoder; offline re-run succeeds from cache. Run on demand and on a schedule, not per commit.
+**Tier 3 — integration, marked `network`.** Real `HubSource` against the pinned revision: all 13 registry names exist as decoder directories and every decoder's config loads (the controls-file keys exist for `k562` and `tahoe` only; coverage is 1.0 by construction, ruling R3); offline re-run succeeds from cache. Run on demand and on a schedule, not per commit.
 
 **Runner tests without hardware.**
 - `OpenAICompatRunner`: an in-process mock transport asserts the exact request body (endpoint, `add_special_tokens: false`, stop, seed), exercises preflight pass/fail, retry-on-5xx, no-retry-on-200, concurrency bound, and `finish_reason` mapping.

@@ -1,5 +1,6 @@
 import ast
 import json
+import shutil
 import warnings
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ import cellgemma_kit
 import mini_repo as mini_repo_module
 from cellgemma_kit.assets import AssetSource, default_source, warm
 from cellgemma_kit.assets import hub as hub_module
+from cellgemma_kit.assets.cache import cache_dir
 from cellgemma_kit.assets.hub import HubSource
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.constants import DEFAULT_REPO, DEFAULT_REVISION
@@ -256,6 +258,20 @@ def test_warm_fetches_only_the_small_files_for_the_chosen_decoders(
         "kg_sentences.json",
     ]
     assert [p.name for p in fetched] == [Path(n).name for n in names]
+
+
+def test_warm_pretranscodes_the_derived_stores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mini_source: LocalDirSource
+) -> None:
+    monkeypatch.setenv("CELLGEMMA_KIT_CACHE", str(tmp_path / "kit"))
+    root = cache_dir(mini_source)
+    warm(["k562"], source=mini_source)
+    assert (root / "controls" / "k562" / "cells.npy").is_file()
+    assert (root / "kg.sqlite").is_file()
+    shutil.rmtree(tmp_path / "kit")
+    warm(["sciplex"], kg=False, source=mini_source)  # no controls, no kg: nothing to build
+    assert not (root / "controls").exists()
+    assert not (root / "kg.sqlite").exists()
 
 
 def test_warm_skips_controls_when_no_chosen_decoder_has_any(fake_downloads: _FakeDownloads) -> None:

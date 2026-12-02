@@ -2,11 +2,15 @@
 
 import json
 
+import huggingface_hub
 import numpy as np
 import pytest
 
 from cellgemma_kit.assets import default_source
 from cellgemma_kit.context import load_context
+from cellgemma_kit.decoder import DecoderConfig
+from cellgemma_kit.errors import AssetNotFoundError
+from cellgemma_kit.registry import DECODERS
 
 pytestmark = pytest.mark.network
 
@@ -41,3 +45,31 @@ def test_the_measured_library_sizes_named_in_the_error_are_the_real_ones() -> No
         }
         assert len(sizes) == 1, f"{decoder} controls no longer share one library size: {sizes}"
         assert f"{sizes.pop()} for {decoder}" in message
+
+
+@pytest.mark.parametrize("decoder", sorted(DECODERS))
+def test_every_registered_decoder_loads_from_the_real_repo(decoder: str) -> None:
+    # A registry typo, a repo-side change, or a case collision in a mixed-case key file would
+    # otherwise first be found by a user.
+    ctx = load_context(decoder, source=default_source())
+    assert ctx.decoder.config == DecoderConfig(12, (32, 32, 32))
+    assert ctx.decoder.dataset == decoder
+    assert len(ctx.genes) == len(ctx.mean_delta)
+
+
+def test_a_warm_cache_loads_a_context_with_the_hub_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = default_source()
+    online = load_context("k562", source=source)  # warms the cache
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    # huggingface_hub reads the variable once at import, so set its constant too, then prove
+    # offline mode is really in force: a file that was never cached cannot be fetched.
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    with pytest.raises(AssetNotFoundError) as refused:
+        default_source().path("never-cached-file.json")
+    offline_errors = (
+        huggingface_hub.errors.LocalEntryNotFoundError,
+        huggingface_hub.errors.OfflineModeIsEnabled,
+    )
+    assert isinstance(refused.value.__cause__, offline_errors)
+    offline = load_context("k562", source=default_source())
+    assert offline.genes.fingerprint == online.genes.fingerprint

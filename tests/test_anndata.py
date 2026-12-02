@@ -420,13 +420,13 @@ def test_the_fixture_really_blocks_the_import() -> None:
 
 @pytest.mark.usefixtures("no_anndata")
 def test_missing_anndata_raises_a_named_extra_error() -> None:
-    with pytest.raises(MissingExtraError, match=r"cellgemma-kit\[anndata\]"):
+    with pytest.raises(MissingExtraError, match=r"pip install -e '\.\[anndata\]'"):
         profile_from_anndata(None, None, counts=True)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.usefixtures("no_anndata")
 def test_missing_anndata_is_named_for_the_other_direction_too() -> None:
-    with pytest.raises(MissingExtraError, match=r"cellgemma-kit\[anndata\]"):
+    with pytest.raises(MissingExtraError, match=r"pip install -e '\.\[anndata\]'"):
         predictions_to_anndata([])
 
 

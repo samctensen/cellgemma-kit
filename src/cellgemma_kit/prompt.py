@@ -124,6 +124,9 @@ def _seal_of(values: Mapping[str, object]) -> str:
         elif isinstance(value, CellProfile):
             digest.update(value.genes.fingerprint.encode("ascii"))
             digest.update(value.expression.tobytes())
+            # origin, coverage and label are what decode reports as provenance
+            meta = repr((value.origin, value.coverage, value.label))
+            digest.update(meta.encode("utf-8", "backslashreplace"))
         else:
             digest.update(repr(value).encode("utf-8", "backslashreplace"))
         digest.update(b"\x00")

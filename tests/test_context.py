@@ -1,5 +1,6 @@
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -7,7 +8,7 @@ import pytest
 
 from cellgemma_kit.assets.controls import ControlStore
 from cellgemma_kit.assets.local import LocalDirSource
-from cellgemma_kit.context import DecoderContext, load_context
+from cellgemma_kit.context import DecoderContext, MeanDelta, load_context
 from cellgemma_kit.decoder import ExpressionDecoder
 from cellgemma_kit.errors import (
     AssetNotFoundError,
@@ -82,13 +83,13 @@ def test_mixed_case_keys_are_uppercased(mini_source: LocalDirSource, decoder: st
     assert all(g == g.upper() for g in ctx.genes.symbols)
     assert ctx.genes.symbols == tuple(k.upper() for k in raw)
     # values stay attached to their own gene
-    assert ctx.mean_delta.tolist() == pytest.approx(list(raw.values()), abs=1e-7)
+    assert ctx.mean_delta.values.tolist() == pytest.approx(list(raw.values()), abs=1e-7)
 
 
 def test_mean_delta_is_a_read_only_float32_vector(mini_source: LocalDirSource) -> None:
     ctx = load_context("k562", source=mini_source)
-    assert ctx.mean_delta.dtype == np.float32
-    assert not ctx.mean_delta.flags.writeable
+    assert ctx.mean_delta.values.dtype == np.float32
+    assert not ctx.mean_delta.values.flags.writeable
 
 
 # --- baseline ------------------------------------------------------------------------
@@ -104,7 +105,7 @@ def test_baseline_is_cell_plus_mean_delta_clipped_exactly(mini_source: LocalDirS
     n = len(ctx.genes)
     cell = np.linspace(0.0, 3.0, n, dtype=np.float32)
     cell[0] = 0.0
-    shifts = ctx.mean_delta.copy()
+    shifts = ctx.mean_delta.values.copy()
     result = ctx.baseline(_profile(ctx, cell.tolist()))
     expected = np.maximum(cell + shifts, np.float32(0.0))
     assert result.dtype == np.float32
@@ -128,10 +129,10 @@ def test_baseline_adds_the_shift_of_the_same_gene(mini_source: LocalDirSource) -
 
 def test_baseline_result_is_not_aliased_to_the_context(mini_source: LocalDirSource) -> None:
     ctx = load_context("k562", source=mini_source)
-    before = ctx.mean_delta.copy()
+    before = ctx.mean_delta.values.copy()
     result = ctx.baseline(ctx.control(0))
     result[:] = 99.0
-    np.testing.assert_array_equal(ctx.mean_delta, before)
+    np.testing.assert_array_equal(ctx.mean_delta.values, before)
 
 
 def test_baseline_rejects_a_profile_from_another_dataset(mini_source: LocalDirSource) -> None:
@@ -288,6 +289,19 @@ def test_a_context_cannot_pair_one_datasets_genes_with_anothers_decoder(
         DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta, tahoe.decoder)
 
 
+def test_a_context_cannot_pair_one_datasets_decoder_with_anothers_mean_delta(
+    mini_source: LocalDirSource,
+) -> None:
+    k562 = load_context("k562", source=mini_source)
+    tahoe = load_context("tahoe", source=mini_source)
+    assert k562.genes.symbols == tahoe.genes.symbols
+    assert len(k562.mean_delta) == len(tahoe.mean_delta)  # length cannot tell them apart
+    with pytest.raises(ContextPartsMismatchError, match="mean-delta"):
+        DecoderContext(k562.spec, mini_source, k562.genes, tahoe.mean_delta, k562.decoder)
+    with pytest.raises(ContextPartsMismatchError, match="mean-delta"):
+        replace(k562, mean_delta=tahoe.mean_delta)
+
+
 def test_a_decoder_with_no_provenance_is_refused(mini_source: LocalDirSource) -> None:
     k562 = load_context("k562", source=mini_source)
     anonymous = ExpressionDecoder.from_files(
@@ -300,8 +314,9 @@ def test_a_decoder_with_no_provenance_is_refused(mini_source: LocalDirSource) ->
 
 def test_genes_and_mean_delta_of_different_lengths_are_refused(mini_source: LocalDirSource) -> None:
     k562 = load_context("k562", source=mini_source)
+    short = MeanDelta(k562.mean_delta.values[:-1], k562.mean_delta.origin)
     with pytest.raises(ContextPartsMismatchError):
-        DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta[:-1], k562.decoder)
+        DecoderContext(k562.spec, mini_source, k562.genes, short, k562.decoder)
 
 
 def test_a_matching_hand_assembled_context_is_accepted(mini_source: LocalDirSource) -> None:

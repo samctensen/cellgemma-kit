@@ -506,7 +506,7 @@ def test_a_missing_library_raises_a_named_extra_error(
 ) -> None:
     install()
     monkeypatch.setitem(sys.modules, missing, cast("ModuleType", None))
-    with pytest.raises(MissingExtraError, match=r"cellgemma-kit\[torch\]") as caught:
+    with pytest.raises(MissingExtraError, match=r"pip install -e '\.\[torch\]'") as caught:
         TransformersRunner()
     assert caught.value.extra == "torch"
 

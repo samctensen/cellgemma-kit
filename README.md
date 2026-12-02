@@ -118,7 +118,10 @@ fails early and by name rather than producing quiet wrong answers.
 ## Using your own data (AnnData)
 
 Only `k562` and `tahoe` ship bundled control cells. Every other decoder needs a baseline you
-supply, and `profile_from_anndata` builds one by pseudobulking a population of cells.
+supply, and `profile_from_anndata` builds one by pseudobulking a population of cells. For those
+eleven the gene list itself (the key order of `mean_delta_global.json`, with non-uppercase keys
+folded) is checked against an independent record only for `k562` and `tahoe`; for the rest it is
+an extrapolation (see `docs/support-matrix.md`).
 
 ```python
 from cellgemma_kit import CellGemma, GeneKnockdown, load_context
