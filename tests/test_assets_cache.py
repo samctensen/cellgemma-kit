@@ -147,6 +147,7 @@ def test_sixteen_processes_produce_one_build(tmp_path: Path) -> None:
     assert (tmp_path / "calls").read_text().splitlines() == ["1"]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="chmod does not restrict root")
 def test_existing_target_is_returned_without_touching_the_filesystem(tmp_path: Path) -> None:
     (tmp_path / "t").mkdir()
     tmp_path.chmod(0o555)  # read-only parent, like a baked container image
@@ -169,14 +170,16 @@ def test_very_long_paths_still_make_a_legal_component(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("CELLGEMMA_KIT_CACHE", str(tmp_path / "kit"))
-    deep = tmp_path.joinpath(*(["d" * 40] * 8))
-    deep.mkdir(parents=True)
-    a = cache_dir(LocalDirSource(deep, revision="r"))
+    tail = Path(*(["t" * 40] * 4))  # 160 chars, longer than the readable limit
+    first = tmp_path / "one" / tail
+    second = tmp_path / "two" / tail  # identical in its last 100 chars; differs only earlier
+    first.mkdir(parents=True)
+    second.mkdir(parents=True)
+    a = cache_dir(LocalDirSource(first, revision="r"))
+    b = cache_dir(LocalDirSource(second, revision="r"))
     assert all(len(part.encode()) <= 255 for part in a.parts)
     a.mkdir(parents=True)  # the filesystem accepts it
-    other = tmp_path.joinpath(*(["e" * 40] * 8))
-    other.mkdir(parents=True)
-    assert cache_dir(LocalDirSource(other, revision="r")) != a
+    assert a != b  # only the hash suffix can tell these apart
 
 
 def test_failed_build_leaves_no_partial_cache(tmp_path: Path) -> None:
