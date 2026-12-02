@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+_SHOWN_SYMBOLS = 5
+
 
 class CellGemmaKitError(Exception):
     """Root of every exception this library raises on purpose."""
@@ -144,6 +146,80 @@ class PerturbationFormatError(ValidationError):
 
 class ProfileError(ValidationError):
     """A cell profile is invalid (NaN, negative, raw counts, too sparse)."""
+
+
+class ProfileShapeError(ProfileError):
+    """Expression and symbols (or the gene index) do not have matching lengths."""
+
+    def __init__(self, *, expression: int, expected: int, what: str) -> None:
+        self.expression = expression
+        self.expected = expected
+        self.what = what
+        super().__init__(
+            f"Expression has {expression} values but {what} has {expected}; they must align"
+        )
+
+
+class ProfileDuplicateGeneError(ProfileError):
+    """Two profile entries normalise to the same gene, so which value wins would be arbitrary."""
+
+    def __init__(self, symbol: str, *, raw: tuple[str, str]) -> None:
+        self.symbol = symbol
+        self.raw = raw
+        super().__init__(
+            f"Profile entries {raw[0]!r} and {raw[1]!r} both normalise to {symbol!r}; "
+            f"refusing to pick one value silently"
+        )
+
+
+class ProfileValueError(ProfileError):
+    """Expression values that are not finite non-negative numbers."""
+
+    def __init__(self, reason: str, *, symbols: tuple[str, ...]) -> None:
+        self.reason = reason
+        self.symbols = symbols
+        shown = ", ".join(symbols[:_SHOWN_SYMBOLS]) + (
+            ", ..." if len(symbols) > _SHOWN_SYMBOLS else ""
+        )
+        super().__init__(f"Expression values are {reason} for {len(symbols)} gene(s): {shown}")
+
+
+class ProfileCoverageError(ProfileError):
+    """Too few of the dataset's genes were supplied."""
+
+    def __init__(self, *, supplied: int, total: int, min_coverage: float) -> None:
+        self.supplied = supplied
+        self.total = total
+        self.coverage = supplied / total if total else 0.0
+        self.min_coverage = min_coverage
+        super().__init__(
+            f"Profile supplies {supplied} of the dataset's {total} genes "
+            f"(coverage {self.coverage:.3g}); the minimum is {min_coverage:g}"
+        )
+
+
+class ProfileScaleError(ProfileError):
+    """Values are too large to be log1p of library-size-normalised expression."""
+
+    def __init__(self, *, maximum: float, ceiling: float) -> None:
+        self.maximum = maximum
+        self.ceiling = ceiling
+        super().__init__(
+            f"Maximum expression {maximum:g} exceeds {ceiling:g}: this looks like raw counts or "
+            f"unlogged normalised values. CellGemma expects pseudobulked, library-size-normalised "
+            f"log1p values; apply the same transform as the decoder's dataset first"
+        )
+
+
+class ProfileSparseError(ProfileError):
+    """Too few genes have non-zero expression for the profile to describe a cell."""
+
+    def __init__(self, *, expressed: int, required: int) -> None:
+        self.expressed = expressed
+        self.required = required
+        super().__init__(
+            f"Only {expressed} genes have expression above zero; at least {required} are required"
+        )
 
 
 class ContextOverflowError(ValidationError):
