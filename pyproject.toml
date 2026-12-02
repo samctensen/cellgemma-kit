@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cellgemma-kit"
+version = "0.1.0"
+description = "Unofficial toolkit for building correct CellGemma prompts and parsing its output. Not affiliated with Google."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+dependencies = [
+    "numpy",
+    "huggingface_hub",
+    "safetensors",
+]
+
+[project.optional-dependencies]
+http = ["httpx"]
+torch = ["torch", "transformers", "accelerate"]
+anndata = ["anndata"]
+all = ["httpx", "torch", "transformers", "accelerate", "anndata"]
+
+[dependency-groups]
+dev = ["pytest", "hypothesis", "ruff", "pyright"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cellgemma_kit"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D",       # docstring style is not enforced
+    "COM812",  # conflicts with the formatter
+    "ISC001",  # conflicts with the formatter
+    "CPY001",  # no per-file copyright headers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "S603"]
+"scripts/**" = ["ALL"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+filterwarnings = ["error"]
+markers = [
+    "network: test needs network access to the Hugging Face Hub",
+    "gpu: test needs a GPU and the [torch] extra",
+]
