@@ -91,7 +91,18 @@ class DecoderModalityError(ValidationError):
 
 
 class MissingKGSentenceError(ValidationError):
-    """No knowledge-graph sentence exists for the perturbation."""
+    """No knowledge-graph sentence exists for the perturbation.
+
+    Callers must surface this, never substitute the bare symbol: the model was trained on
+    knowledge-graph sentences, and a bare symbol is a prompt format it has never seen.
+    """
+
+    def __init__(self, symbol: str) -> None:
+        self.symbol = symbol
+        super().__init__(
+            f"No knowledge-graph sentence for gene {symbol!r}; refusing to fall back to the "
+            f"bare symbol, which the model was not trained to read"
+        )
 
 
 class PerturbationFormatError(ValidationError):

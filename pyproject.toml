@@ -12,6 +12,7 @@ dependencies = [
     "numpy",
     "huggingface_hub",
     "safetensors",
+    "filelock",  # also transitive via huggingface_hub; the cache lock is ours to depend on
 ]
 
 [project.optional-dependencies]
