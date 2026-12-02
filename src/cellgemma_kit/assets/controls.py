@@ -7,9 +7,9 @@ profile never opens one. It is **not** where a decoder's gene list comes from; t
 cross-checked against the one dataset-level source that independently lists it.
 
 The JSON is transcoded into one directory per dataset holding ``genes.txt`` (one uppercase
-symbol per line), ``cells.npy`` (float32, ``(n_cells, n_genes)``) and ``prompts.txt`` (one
-precomputed prompt sentence per line). Matrices are memory-mapped, so one dataset's cells are
-read without touching another's.
+symbol per line), ``cells.npy`` (float32, ``(n_cells, n_genes)``), ``prompts.txt`` (one
+precomputed prompt sentence per line) and ``cell_ids.txt`` (one source cell id per line).
+Matrices are memory-mapped, so one dataset's cells are read without touching another's.
 """
 
 import json
@@ -53,39 +53,56 @@ def _validated_genes(dataset: str, raw: object) -> list[str]:
     return genes
 
 
+def _single_line(dataset: str, n: int, cell: dict[str, object], key: str) -> str:
+    value = cell.get(key)
+    if not isinstance(value, str) or "\n" in value or "\r" in value:
+        raise _fail(dataset, f"cell {n} has no single-line {key!r} string")
+    return value
+
+
+def _expression_row(
+    dataset: str, n: int, cell: dict[str, object], n_genes: int
+) -> NDArray[np.float32]:
+    found = cell.get("expression")
+    if not isinstance(found, list):
+        raise _fail(dataset, f"cell {n} has no 'expression' list")
+    expression = cast("list[object]", found)
+    if len(expression) != n_genes:
+        raise _fail(
+            dataset, f"cell {n} has {len(expression)} expression values for {n_genes} genes"
+        )
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in expression):
+        raise _fail(dataset, f"cell {n} has a non-numeric expression value")
+    with np.errstate(over="ignore"):  # too large for float32 becomes inf, refused below
+        row = np.asarray(expression, dtype=np.float64).astype(np.float32)
+    if not np.isfinite(row).all():
+        raise _fail(dataset, f"cell {n} has a non-finite expression value")
+    if (row < 0).any():
+        raise _fail(dataset, f"cell {n} has a negative expression value")
+    return row
+
+
 def _validated_cells(
     dataset: str, raw: object, n_genes: int
-) -> tuple[NDArray[np.float32], list[str]]:
+) -> tuple[NDArray[np.float32], list[str], list[str]]:
+    """The expression matrix, the prompt sentences and the cell ids, all in cell order."""
     if not isinstance(raw, list) or not raw:
         raise _fail(dataset, "has no 'cells' list")
     cells = cast("list[object]", raw)
     matrix = np.empty((len(cells), n_genes), dtype=np.float32)
     sentences: list[str] = []
-    for n, cell in enumerate(cells):
-        if not isinstance(cell, dict):
+    ids: list[str] = []
+    for n, item in enumerate(cells):
+        if not isinstance(item, dict):
             raise _fail(dataset, f"cell {n} is not an object")
-        found: object = cell.get("expression")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if not isinstance(found, list):
-            raise _fail(dataset, f"cell {n} has no 'expression' list")
-        expression = cast("list[object]", found)
-        if len(expression) != n_genes:
-            raise _fail(
-                dataset, f"cell {n} has {len(expression)} expression values for {n_genes} genes"
-            )
-        if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in expression):
-            raise _fail(dataset, f"cell {n} has a non-numeric expression value")
-        with np.errstate(over="ignore"):  # too large for float32 becomes inf, refused below
-            row = np.asarray(expression, dtype=np.float64).astype(np.float32)
-        if not np.isfinite(row).all():
-            raise _fail(dataset, f"cell {n} has a non-finite expression value")
-        if (row < 0).any():
-            raise _fail(dataset, f"cell {n} has a negative expression value")
-        matrix[n] = row
-        sentence: object = cell.get("prompt_sentence")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if not isinstance(sentence, str) or "\n" in sentence or "\r" in sentence:
-            raise _fail(dataset, f"cell {n} has no single-line 'prompt_sentence' string")
-        sentences.append(sentence)
-    return matrix, sentences
+        cell = cast("dict[str, object]", item)
+        matrix[n] = _expression_row(dataset, n, cell, n_genes)
+        sentences.append(_single_line(dataset, n, cell, "prompt_sentence"))
+        cell_id = _single_line(dataset, n, cell, "cell_id")
+        if not cell_id:
+            raise _fail(dataset, f"cell {n} has an empty 'cell_id'")
+        ids.append(cell_id)
+    return matrix, sentences, ids
 
 
 def _transcode(source: AssetSource) -> Callable[[Path], None]:
@@ -105,11 +122,12 @@ def _transcode(source: AssetSource) -> Callable[[Path], None]:
             if not isinstance(entry, dict):
                 raise _fail(dataset, "is not an object with 'genes' and 'cells'")
             genes = _validated_genes(dataset, entry.get("genes"))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
-            matrix, sentences = _validated_cells(dataset, entry.get("cells"), len(genes))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+            matrix, sentences, ids = _validated_cells(dataset, entry.get("cells"), len(genes))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
             out = target / dataset
             out.mkdir()
             (out / "genes.txt").write_text("".join(f"{g}\n" for g in genes), encoding="utf-8")
             (out / "prompts.txt").write_text("".join(f"{s}\n" for s in sentences), encoding="utf-8")
+            (out / "cell_ids.txt").write_text("".join(f"{i}\n" for i in ids), encoding="utf-8")
             np.save(out / "cells.npy", matrix)  # pyright: ignore[reportUnknownMemberType]
         record_manifest(source, _SOURCE_FILE)
 
@@ -124,7 +142,7 @@ class ControlStore:
         self._datasets = tuple(sorted(p.name for p in root.iterdir() if p.is_dir()))
         self._genes: dict[str, GeneIndex] = {}
         self._matrices: dict[str, NDArray[np.float32]] = {}
-        self._prompts: dict[str, tuple[str, ...]] = {}
+        self._lines: dict[tuple[str, str], tuple[str, ...]] = {}
 
     @classmethod
     def open(cls, source: AssetSource) -> Self:
@@ -168,10 +186,17 @@ class ControlStore:
         self._check_index(dataset, index)
         return self._matrix(dataset)[index]
 
+    def _line(self, dataset: str, filename: str, index: int) -> str:
+        self._check_index(dataset, index)
+        if (dataset, filename) not in self._lines:
+            text = (self._root / dataset / filename).read_text(encoding="utf-8")
+            self._lines[dataset, filename] = tuple(text.split("\n")[:-1])
+        return self._lines[dataset, filename][index]
+
     def prompt_sentence(self, dataset: str, index: int) -> str:
         """The precomputed ranked-genes sentence the repo ships for this cell."""
-        self._check_index(dataset, index)
-        if dataset not in self._prompts:
-            text = (self._root / dataset / "prompts.txt").read_text(encoding="utf-8")
-            self._prompts[dataset] = tuple(text.split("\n")[:-1])
-        return self._prompts[dataset][index]
+        return self._line(dataset, "prompts.txt", index)
+
+    def cell_id(self, dataset: str, index: int) -> str:
+        """The source's identifier for this control cell, for tracing provenance."""
+        return self._line(dataset, "cell_ids.txt", index)

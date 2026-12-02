@@ -35,10 +35,19 @@ def _source_with(tmp_path: Path, content: object) -> LocalDirSource:
     return LocalDirSource(root, revision="t")
 
 
+def _one(cell: str) -> str:
+    """A k562 dataset with one gene, ``A``, and the single cell given as JSON."""
+    return '{"k562": {"genes": ["A"], "cells": [' + cell + "]}}"
+
+
+def _with_genes(genes: str, cell: str) -> str:
+    return '{"k562": {"genes": ' + genes + ', "cells": [' + cell + "]}}"
+
+
 def _dataset(**overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
         "genes": ["A", "B", "C"],
-        "cells": [{"expression": [1.0, 0.0, 2.0], "prompt_sentence": "C A"}],
+        "cells": [{"cell_id": "c0", "expression": [1.0, 0.0, 2.0], "prompt_sentence": "C A"}],
     }
     return {**base, **overrides}
 
@@ -117,6 +126,20 @@ def test_prompt_sentence_round_trips_as_space_separated_symbols(
             assert set(sentence.split(" ")) <= genes
 
 
+def test_cell_ids_match_the_source(mini_source: LocalDirSource) -> None:
+    raw = json.loads(mini_source.path("controls_sample.json").read_text())
+    cs = ControlStore.open(mini_source)
+    for dataset in MINI_DATASETS:
+        ids = [cs.cell_id(dataset, i) for i in range(cs.n_cells(dataset))]
+        assert ids == [c["cell_id"] for c in raw[dataset]["cells"]]
+        assert len(set(ids)) == len(ids)
+
+
+def test_cell_id_index_out_of_range_raises(mini_source: LocalDirSource) -> None:
+    with pytest.raises(IndexError):
+        ControlStore.open(mini_source).cell_id("k562", CELLS_PER_DATASET)
+
+
 def test_prompt_sentence_index_out_of_range_raises(mini_source: LocalDirSource) -> None:
     with pytest.raises(IndexError):
         ControlStore.open(mini_source).prompt_sentence("k562", CELLS_PER_DATASET)
@@ -132,6 +155,7 @@ def test_unknown_dataset_raises_naming_what_is_available(
         cs.n_cells,
         lambda d: cs.cell(d, 0),
         lambda d: cs.prompt_sentence(d, 0),
+        lambda d: cs.cell_id(d, 0),
     )
     for call in calls:
         with pytest.raises(NoBundledControlsError, match=dataset) as exc:
@@ -150,6 +174,7 @@ def test_unknown_dataset_raises_naming_what_is_available(
         "controls_ragged_expression",
         "controls_duplicate_symbol",
         "controls_negative_value",
+        "controls_missing_cell_id",
     ],
 )
 def test_corrupt_controls_raise_asset_schema_error_naming_the_dataset(
@@ -178,26 +203,30 @@ def test_missing_controls_file_is_not_found(tmp_path: Path) -> None:
     "content",
     [
         "[1]",
-        '{"../x": {"genes": ["A"], "cells": [{"expression": [1], "prompt_sentence": "A"}]}}',
+        _one('{"cell_id": "c", "expression": [1], "prompt_sentence": "A"}').replace("k562", "../x"),
         '{"k562": []}',
         '{"k562": {"genes": "ABC", "cells": []}}',
-        '{"k562": {"genes": [], "cells": [{"expression": [], "prompt_sentence": "x"}]}}',
-        '{"k562": {"genes": ["A", ""], "cells": [{"expression": [1, 1], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A B"], "cells": [{"expression": [1], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": [1], "cells": [{"expression": [1], "prompt_sentence": "A"}]}}',
+        _with_genes("[]", '{"cell_id": "c", "expression": [], "prompt_sentence": "x"}'),
+        _with_genes('["A", ""]', '{"cell_id": "c", "expression": [1, 1], "prompt_sentence": "A"}'),
+        _with_genes('["A B"]', '{"cell_id": "c", "expression": [1], "prompt_sentence": "A"}'),
+        _with_genes("[1]", '{"cell_id": "c", "expression": [1], "prompt_sentence": "A"}'),
         '{"k562": {"genes": ["A"], "cells": []}}',
         '{"k562": {"genes": ["A"], "cells": [5]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": 1, "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": ["1"], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [true], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [1]}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [1], "prompt_sentence": 5}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [1], "prompt_sentence": "A\\nB"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [NaN], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [Infinity], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [1e300], "prompt_sentence": "A"}]}}',
-        '{"k562": {"genes": ["A"], "cells": [{"expression": [-0.5], "prompt_sentence": "A"}]}}',
+        _one('{"cell_id": "c", "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": 1, "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": ["1"], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": [true], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": [1]}'),
+        _one('{"cell_id": "c", "expression": [1], "prompt_sentence": 5}'),
+        _one('{"expression": [1], "prompt_sentence": "A"}'),
+        _one('{"cell_id": 7, "expression": [1], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "", "expression": [1], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "a\\nb", "expression": [1], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": [1], "prompt_sentence": "A\\nB"}'),
+        _one('{"cell_id": "c", "expression": [NaN], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": [Infinity], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": [1e300], "prompt_sentence": "A"}'),
+        _one('{"cell_id": "c", "expression": [-0.5], "prompt_sentence": "A"}'),
     ],
 )
 def test_malformed_controls_are_refused_and_leave_no_cache(tmp_path: Path, content: str) -> None:
@@ -209,7 +238,7 @@ def test_malformed_controls_are_refused_and_leave_no_cache(tmp_path: Path, conte
 
 def test_a_second_bad_dataset_poisons_the_whole_build(tmp_path: Path) -> None:
     good = _dataset()
-    bad = _dataset(cells=[{"expression": [1.0], "prompt_sentence": "A"}])
+    bad = _dataset(cells=[{"cell_id": "c", "expression": [1.0], "prompt_sentence": "A"}])
     source = _source_with(tmp_path, {"good": good, "tahoe": bad})
     with pytest.raises(AssetSchemaError, match="tahoe"):
         ControlStore.open(source)

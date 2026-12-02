@@ -216,6 +216,11 @@ def _negative_value(obj: dict[str, Any]) -> dict[str, Any]:
     return obj
 
 
+def _drop_cell_id(obj: dict[str, Any]) -> dict[str, Any]:
+    del obj["k562"]["cells"][0]["cell_id"]
+    return obj
+
+
 def _swap_first_two_keys(obj: dict[str, float]) -> dict[str, float]:
     """mean_delta key order now disagrees with the controls genes (same set)."""
     items = list(obj.items())
@@ -257,6 +262,7 @@ _CORRUPTIONS: Mapping[str, Callable[[Path], None]] = {
     "controls_ragged_expression": lambda r: _edit_json(r / _CONTROLS, _ragged_expression),
     "controls_duplicate_symbol": lambda r: _edit_json(r / _CONTROLS, _duplicate_symbol),
     "controls_negative_value": lambda r: _edit_json(r / _CONTROLS, _negative_value),
+    "controls_missing_cell_id": lambda r: _edit_json(r / _CONTROLS, _drop_cell_id),
     "mean_delta_gene_order_mismatch": lambda r: _edit_json(
         r / _K562 / "mean_delta_global.json", _swap_first_two_keys
     ),
