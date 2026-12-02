@@ -2,7 +2,7 @@
 
 Source: `google/cellgemma-e4b` at revision **`6212145e0131d3744171739ea5232afc6aaa7c76`** (resolved from the
 model API `sha` field; this is the value for `DEFAULT_REVISION`). All files were fetched per-file at that revision;
-no LM weights were downloaded. Reproduce with `scratch/venv/bin/python -I scripts/capture_fixtures.py`.
+no LM weights were downloaded. Reproduce with `scratch/venv/bin/python -I scripts/capture_fixtures.py` (throwaway venv with torch, numpy, safetensors, huggingface_hub). The script first asserts that its 6 VERBATIM blocks are exact substrings of the README at the pinned revision (README sha256 `e78ea820...489663`); every figure in this document that is not marked otherwise is computed or asserted by that script (bn0/mlp.0 equality by value, safetensors sha256 and size, key-case counts, KG key count, `prompt_sentence` cross-check, per-decoder entry counts, and binary-fixture shape/dtype/non-zero checks).
 
 ## Headline findings (read first)
 
@@ -93,14 +93,14 @@ Searched: cytokine, clinical, combinator*, CRISPRa/activation/overexpress, "Gene
 | 2 | Held for k562 and tahoe only (genes index-aligned to expression); **unsupportable for the other 11** because their genes are not published. |
 | 3 | **FAILED**: only `k562`, `tahoe` present. |
 | 4 | Resolved: `6212145e0131d3744171739ea5232afc6aaa7c76`. |
-| 5 | Re-confirmed; golden prompts contain the preamble verbatim. |
-| 6 | Re-confirmed by goldens (`\n\n` x3 then `\n`, ends `Target: `). |
+| 5 | Not independently confirmed: the golden prompts come from the card's own `build_prompt`, so they contain the card's preamble by construction. The preprint words the Mean Global instruction differently (see Step 7). |
+| 6 | Restates what the card's `build_prompt` does (`\n\n` x3 then `\n`, ends `Target: `); the goldens record that behaviour, they do not independently confirm it. |
 | 7 | Still open: no worked example (preprint searched). |
 | 8 | Still open: no worked example. |
 | 9 | Still open: no worked example, separator assumed. |
 | 10 | **Settled by preprint**: `Gene activation:` (card documents only knockdown). |
 | 11 | Not rechecked (design marks verified). |
-| 12 | Held (feature layout reproduced in goldens; `[0]*7+[1]`). |
+| 12 | Held, non-circularly: the script captures the decoder inputs from inside the card's own `reconstruct()` (forward pre-hook) for the n10 and n200 cases and asserts they equal the `synthetic_case()` feats and ctrl arrays; for n0 it asserts the card never calls the decoder. |
 | 13 | Held; state-dict confirms `bn0` aliased as `mlp.0`, Linear at `mlp.1/3/5/7`, ReLU hidden. |
 | 14 | **Held**: 13/13 `input_dim 12`, `[32,32,32]`. |
 | 15 | k562/tahoe coverage 1.0 so the card's `KeyError` path is not triggered; other 11 unknown. Casing of keys differs (uppercase needed). |

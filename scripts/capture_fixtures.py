@@ -12,6 +12,7 @@ import os
 import sys
 
 REVISION = "6212145e0131d3744171739ea5232afc6aaa7c76"
+README_SHA256 = "e78ea820377cfb6546257212ff3fbdad346fdb17fe35ede575d5e2573e489663"  # README.md at REVISION
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "tests", "fixtures", "golden")
 
@@ -22,8 +23,9 @@ import numpy as np
 import safetensors.torch
 import torch
 from torch import nn
+# ----- END VERBATIM -----
 
-
+# ----- BEGIN VERBATIM (model card, section 1: MODEL_ID) -----
 MODEL_ID = "google/cellgemma-e4b"
 
 
@@ -119,6 +121,9 @@ def build_prompt(perturbation_text, genes, ctrl_expr, baseline) -> str:
         "Target: "
     )
 
+# ----- END VERBATIM -----
+
+# ----- BEGIN VERBATIM (model card, section 2: parse_genes and reconstruct) -----
 def parse_genes(text: str, gene_to_idx: dict) -> tuple[list, list]:
     """Splits model output into known upregulated and downregulated genes."""
     tokens = text.split()
@@ -154,15 +159,47 @@ def reconstruct(text, genes, ctrl_expr, baseline, decoder):
 
 
 # ===================== capture code (ours, not from the model card) =====================
+import hashlib
 import shutil
 
 TAHOE_TEXT = (
+# ----- BEGIN VERBATIM (model card, section 2: the Tahoe perturbation text literal) -----
     "Drug name: Panobinostat\n"
     "Drug SMILES: Cc1[nH]c2ccccc2c1CCNCc1ccc(/C=C/C(=O)NO)cc1\n"
     "Concentration: 0.5 uM"
+# ----- END VERBATIM -----
 )
 DATASETS = ["dong", "emeraldbay", "hepg2", "jurkat", "k562", "l1000", "norman",
             "parse", "rpe1", "sciplex", "tahoe", "tisch", "vcc"]
+
+
+def check_verbatim():
+    """Assert every VERBATIM block of this file is an exact substring of the pinned model-card README.
+
+    The only normalisation allowed is undoing our documented docstring-indent fix (and its 2-line NOTE comment).
+    """
+    import hashlib
+    import re
+
+    readme_path = _hf.hf_hub_download(MODEL_ID, "README.md", revision=REVISION)
+    with open(readme_path, "rb") as f:
+        raw = f.read()
+    assert hashlib.sha256(raw).hexdigest() == README_SHA256, "README.md at the pinned revision changed"
+    readme = raw.decode("utf-8")
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        src = f.read()
+    blocks = re.findall(r"^# ----- BEGIN VERBATIM[^\n]*\n(.*?)^# ----- END VERBATIM -----$", src, re.S | re.M)
+    assert len(blocks) == 6, f"expected 6 VERBATIM blocks, found {len(blocks)}"
+    fixed = 0
+    for b in blocks:
+        b = re.sub(r"^    # NOTE: the model card indents.*\n    # IndentationError.*\n", "", b, flags=re.M)
+        if '\n    """MLP decoder' in b:
+            b = b.replace('\n    """MLP decoder', '\n   """MLP decoder')
+            fixed += 1
+        b = b.strip("\n")
+        assert b in readme, "VERBATIM block is not an exact substring of the README:\n" + b[:300]
+    assert fixed == 1, "the indent fix must be applied exactly once"
+    print(f"verbatim check OK: {len(blocks)} blocks match README sha256 {README_SHA256[:12]}...; one-line indent fix confined", file=sys.stderr)
 
 
 def verify():
@@ -176,7 +213,8 @@ def verify():
         c = controls_all.get(name)
         cfg = load_hf_json(f"decoders/{name}/config.json")
         md = load_hf_json(f"decoders/{name}/mean_delta_global.json")
-        row = {"config": cfg}
+        row = {"config": cfg, "md_n": len(md),
+               "md_nonupper_keys": sum(1 for k in md if k != k.upper())}
         if c is not None:
             genes = c["genes"]
             cells = c["cells"]
@@ -198,6 +236,27 @@ def verify():
     report["datasets"] = per
     sd = safetensors.torch.load_file(hf_hub_download(MODEL_ID, "decoders/k562/model.safetensors"))
     report["k562_state_dict"] = {k: list(v.shape) for k, v in sd.items()}
+    # bn0 is aliased as mlp[0]: both key sets exist, compare BY VALUE (Task 9 loads these by name)
+    report["bn0_equals_mlp0_by_value"] = {
+        k: bool(torch.equal(sd[f"bn0.{k}"], sd[f"mlp.0.{k}"]))
+        for k in ("weight", "bias", "running_mean", "running_var", "num_batches_tracked")}
+    assert all(report["bn0_equals_mlp0_by_value"].values()), "bn0.* and mlp.0.* differ in value"
+    up = hf_hub_download(MODEL_ID, "decoders/k562/model.safetensors")
+    with open(up, "rb") as f:
+        blob = f.read()
+    report["k562_safetensors"] = {"bytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+    kg = load_hf_json("kg_sentences.json")
+    report["kg_sentences"] = {"n_keys": len(kg), "has_IFNG": "IFNG" in kg}
+    # controls prompt_sentence must equal the card's Source: string (top_genes of the cell)
+    ps = {}
+    for name, c in controls_all.items():
+        genes_u = [g.upper() for g in c["genes"]]
+        for i in (0, 1):
+            cell = c["cells"][i]
+            v = np.array(cell["expression"], dtype=np.float32)
+            ps[f"{name}_cell{i}"] = cell["prompt_sentence"] == top_genes(v, genes_u)
+    report["prompt_sentence_equals_source"] = ps
+    assert all(ps.values()), "controls prompt_sentence != top_genes()"
     return report
 
 
@@ -243,30 +302,67 @@ def capture():
     decoder, _ = load_decoder("k562")
     for case, n, seed in (("n10", 10, 10), ("n200", 200, 200), ("n0", 0, 0)):
         feats, ctrl = synthetic_case(n, seed)
+        with torch.no_grad():  # no try/except: a failure must fail the capture, not yield a golden
+            out = decoder(torch.tensor(feats), torch.tensor(ctrl)).cpu().numpy().flatten()
+        out = out.astype(np.float32)
+
+        # I2: feats/ctrl must equal what the CARD's reconstruct() feeds the decoder for the same ranked list
+        genes = [f"G{i}" for i in range(max(n, 1) + 10)]
+        n_up = round(n * 0.6)
+        n_down = n - n_up
+        up_idx = list(range(n_up))
+        down_idx = list(range(n_up + 5, n_up + 5 + n_down))
+        text = " ".join(["+G%d" % i for i in up_idx] + ["-G%d" % i for i in down_idx])
+        baseline = np.ones(len(genes), dtype=np.float32)
+        for c_val, gi in zip(ctrl, up_idx + down_idx):
+            baseline[gi] = c_val
+        seen = []
+        hook = decoder.register_forward_pre_hook(lambda m, a: seen.append((a[0].clone(), a[1].clone())))
         try:
-            with torch.no_grad():
-                out = decoder(torch.tensor(feats), torch.tensor(ctrl)).cpu().numpy().flatten()
-            findings[f"decoder_{case}"] = f"ok, out shape {out.shape}"
-        except Exception as e:  # recorded as a finding, arrays emitted empty
-            out = np.zeros((0,), dtype=np.float32)
-            findings[f"decoder_{case}"] = f"decoder raised {type(e).__name__}: {e}"
+            expr, _ = reconstruct(text, genes, baseline, baseline, decoder)
+        finally:
+            hook.remove()
+        if n == 0:
+            assert not seen, "card reconstruct() must not call the decoder for an empty list"
+            assert np.array_equal(expr, baseline)
+        else:
+            assert len(seen) == 1
+            assert np.array_equal(seen[0][0].numpy(), feats), f"{case}: card feature layout != synthetic_case()"
+            assert np.array_equal(seen[0][1].numpy(), ctrl), f"{case}: card ctrl vector != synthetic_case()"
+            resid = (expr - baseline)[up_idx + down_idx]
+            assert np.allclose(resid, out, atol=1e-6), f"{case}: card reconstruct residual != decoder out"
+        findings[f"decoder_{case}"] = f"ok, out shape {out.shape}; feats match card reconstruct(): {n > 0}"
+
         np.save(os.path.join(GOLDEN, f"decoder_{case}_feats.npy"), feats)
         np.save(os.path.join(GOLDEN, f"decoder_{case}_ctrl.npy"), ctrl)
-        np.save(os.path.join(GOLDEN, f"decoder_{case}_out.npy"), out.astype(np.float32))
+        np.save(os.path.join(GOLDEN, f"decoder_{case}_out.npy"), out)
 
-    # reconstruct() cross-check on a synthetic gene list (card's own path, n=10)
-    genes = [f"G{i}" for i in range(50)]
-    text = " ".join(["+G%d" % i for i in range(6)] + ["-G%d" % i for i in range(10, 14)])
-    base = np.linspace(0.5, 4.0, 50).astype(np.float32)
-    pred, _ = reconstruct(text, genes, base, base, decoder)
-    findings["reconstruct_empty_ok"] = bool(
-        np.array_equal(reconstruct("", genes, base, base, decoder)[0], base))
-    findings["reconstruct_nonempty_changed"] = bool(not np.array_equal(pred, base))
+    # V1: assertions on every binary fixture
+    for case, n in (("n10", 10), ("n200", 200), ("n0", 0)):
+        for kind, shape in (("feats", (n, 12)), ("ctrl", (n,)), ("out", (n,))):
+            a = np.load(os.path.join(GOLDEN, f"decoder_{case}_{kind}.npy"))
+            assert a.shape == shape and a.dtype == np.float32, (case, kind, a.shape, a.dtype)
+            assert np.isfinite(a).all(), (case, kind, "non-finite")
+            if n:
+                assert np.any(a != 0), (case, kind, "all-zero array")
+    assert np.load(os.path.join(GOLDEN, "decoder_n0_out.npy")).shape == (0,)
+    with open(hf_hub_download(MODEL_ID, "decoders/k562/model.safetensors"), "rb") as f:
+        upstream = hashlib.sha256(f.read()).hexdigest()
+    with open(os.path.join(GOLDEN, "k562_model.safetensors"), "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == upstream, "vendored safetensors != upstream"
+    with open(hf_hub_download(MODEL_ID, "decoders/k562/config.json"), "rb") as f:
+        up_cfg = f.read()
+    with open(os.path.join(GOLDEN, "k562_config.json"), "rb") as f:
+        assert f.read() == up_cfg, "vendored config != upstream"
+    findings["k562_model_sha256"] = upstream
+    findings["binary_fixture_assertions"] = "passed"
+
     return findings
 
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "all"
+    check_verbatim()
     if mode in ("verify", "all"):
         print(json.dumps(verify(), indent=1, default=str))
     if mode in ("capture", "all"):
