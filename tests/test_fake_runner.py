@@ -1,9 +1,16 @@
 import dataclasses
+from collections.abc import Sequence
 
 import pytest
 
 from cellgemma_kit.errors import InvalidFinishReasonError
-from cellgemma_kit.runners import FakeRunner, GenerationConfig, RawGeneration, Runner
+from cellgemma_kit.runners import (
+    FakeRunner,
+    GenerationConfig,
+    RawGeneration,
+    Runner,
+    ValidatedRunner,
+)
 
 
 def _gen(text: str = "+A") -> RawGeneration:
@@ -54,8 +61,24 @@ def test_name_and_validated_default_and_are_settable() -> None:
     assert (custom.name, custom.validated) == ("other", False)
 
 
-def test_fake_runner_satisfies_the_runner_protocol() -> None:
-    assert isinstance(FakeRunner([]), Runner)
+def test_fake_runner_satisfies_both_protocols() -> None:
+    r = FakeRunner([])
+    assert isinstance(r, Runner)
+    assert isinstance(r, ValidatedRunner)
+
+
+def test_a_runner_without_validated_is_admitted_but_not_validated() -> None:
+    class Minimal:
+        name = "minimal"
+
+        def generate(
+            self, wrapped_prompts: Sequence[str], config: GenerationConfig
+        ) -> list[RawGeneration]:
+            del wrapped_prompts, config
+            return []
+
+    assert isinstance(Minimal(), Runner)
+    assert not isinstance(Minimal(), ValidatedRunner)
 
 
 def test_an_object_without_generate_is_not_a_runner() -> None:
@@ -64,6 +87,17 @@ def test_an_object_without_generate_is_not_a_runner() -> None:
         validated = True
 
     assert not isinstance(NotARunner(), Runner)
+
+
+def test_an_object_without_name_is_not_a_runner() -> None:
+    class Nameless:
+        def generate(
+            self, wrapped_prompts: Sequence[str], config: GenerationConfig
+        ) -> list[RawGeneration]:
+            del wrapped_prompts, config
+            return []
+
+    assert not isinstance(Nameless(), Runner)
 
 
 def test_raw_generation_accepts_both_known_finish_reasons() -> None:

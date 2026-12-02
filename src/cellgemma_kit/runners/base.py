@@ -40,16 +40,26 @@ class RawGeneration:
 class Runner(Protocol):
     """Anything that turns wrapped prompts into raw generations.
 
-    ``validated`` is an optional member: the pipeline reads it as
-    ``getattr(runner, "validated", True)``, so a runner without it is assumed validated. It
-    states that the runner has proved the server sees the prompt bytes the kit built: same
-    tokenizer, no chat template re-applied, no silent truncation. A protocol cannot supply a
-    default, hence the ``getattr``. ``isinstance`` checks attribute presence only.
+    ``isinstance(x, Runner)`` is the admission check: every runner must satisfy it, and it
+    checks attribute presence only. A runner may also report ``validated`` (see
+    ``ValidatedRunner``), but is never required to.
     """
 
     name: str
-    validated: bool
 
     def generate(
         self, wrapped_prompts: Sequence[str], config: GenerationConfig
     ) -> list[RawGeneration]: ...
+
+
+@runtime_checkable
+class ValidatedRunner(Runner, Protocol):
+    """A runner that also reports whether it has verified what the server will see.
+
+    ``validated`` says the runner has proved the server sees the prompt bytes the kit built:
+    same tokenizer, no chat template re-applied, no silent truncation. This is a narrowing
+    query, never the gate: the pipeline reads ``getattr(runner, "validated", True)``, so a
+    plain ``Runner`` without it is assumed validated.
+    """
+
+    validated: bool
