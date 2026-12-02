@@ -172,6 +172,8 @@ Hatchling backend, `src/` layout, `requires-python = ">=3.11"`, the exact base d
 
 The hierarchy exactly as design §2.3 draws it, rooted at `CellGemmaKitError`. Plus `CellGemmaKitWarning(UserWarning)`. `GenerationError` carries `retryable: bool`. `MissingExtraError(extra: str)` renders a message naming the `pip install 'cellgemma-kit[<extra>]'` command.
 
+**Added by Task 0 ruling R2:** `AssetError` gains a sibling `NoBundledControlsError`, raised when a caller asks for a bundled control cell from one of the eleven decoders that ship none.
+
 - [ ] **Step 5: Write `constants.py`**
 
 `PREAMBLE` copied byte-for-byte from design §2.2. `PREAMBLE_SHA256` is the hash of that string — compute it once and paste it; do not compute it at import time, or the test proves nothing. `DEFAULT_REVISION` from Task 0.
@@ -253,7 +255,9 @@ git commit -m "feat: GeneIndex with stable fingerprint"
 - Test: `tests/test_perturbations.py`
 
 **Interfaces:**
-- Produces: `Modality = Literal["small_molecule", "genetic", "cytokine", "clinical"]`; frozen dataclasses `SmallMolecule(name, smiles, concentration, unit="uM")`, `GeneKnockdown(gene)`, `Cytokine(gene)`, `Clinical(treatment)`, `Combination(parts)`, `RawPerturbation(text, modality)`; the `Perturbation` union; `modalities_of(p: Perturbation) -> frozenset[Modality]`.
+- Produces: `Modality = Literal["small_molecule", "genetic", "cytokine", "clinical"]`; frozen dataclasses `SmallMolecule(name, smiles, concentration, unit="uM")`, `GeneKnockdown(gene)`, `GeneActivation(gene)`, `Cytokine(gene)`, `Clinical(treatment)`, `Combination(parts)`, `RawPerturbation(text, modality)`; the `Perturbation` union; `modalities_of(p: Perturbation) -> frozenset[Modality]`.
+
+**`GeneActivation` added by Task 0 ruling R4.** Task 0 settled design §10 row 10 from the preprint: the `norman` decoder's dataset is CRISPR *activation* and uses the label `Gene activation:`. `GeneActivation` is shaped exactly like `GeneKnockdown` — one normalised gene symbol, modality `genetic`, KG sentence resolved at render time — and differs only in the label Task 11 renders. Add a test that `modalities_of(GeneActivation("MYC")) == frozenset({"genetic"})`.
 
 Field-level validation lives in `__post_init__` (fail at construction). Modality-versus-decoder and KG-sentence checks belong to `build_prompt` (Task 11), because they need a context.
 
@@ -329,7 +333,13 @@ git commit -m "feat: perturbation types with construction-time validation"
 
 **Interfaces:**
 - Consumes: `Modality`, `Perturbation`, `modalities_of` from Task 3.
-- Produces: `DecoderSpec(name, modalities, keyed_by, card_alias, description)`; `DECODERS: Mapping[str, DecoderSpec]`; `get_decoder(name) -> DecoderSpec`; `decoders_for(perturbation) -> tuple[DecoderSpec, ...]`.
+- Produces: `DecoderSpec(name, modalities, keyed_by, card_alias, description, has_bundled_controls, genetic_label)`; `DECODERS: Mapping[str, DecoderSpec]`; `get_decoder(name) -> DecoderSpec`; `decoders_for(perturbation) -> tuple[DecoderSpec, ...]`.
+
+**Two fields added by Task 0 rulings**, both verified against the real repo:
+- `has_bundled_controls: bool` — **true for `k562` and `tahoe` only.** `controls_sample.json` ships 100 control cells for those two datasets and nothing for the other eleven (ruling R2).
+- `genetic_label: Literal["knockdown", "activation"] | None` — `"activation"` for `norman`, `"knockdown"` for `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc`, `None` for the seven non-genetic decoders (ruling R4).
+
+Add tests: exactly `{"k562", "tahoe"}` have `has_bundled_controls`; `norman` is the only decoder with `genetic_label == "activation"`; every decoder whose modalities include `genetic` has a non-`None` `genetic_label`, and no other decoder does.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -533,7 +543,17 @@ git commit -m "feat: atomic derived-artifact cache and sqlite KG store"
 
 **Interfaces:**
 - Consumes: `cache.build_once`, `AssetSource`, `GeneIndex`.
-- Produces: `ControlStore.open(source) -> ControlStore` with `datasets() -> tuple[str, ...]`, `genes(dataset) -> GeneIndex`, `n_cells(dataset) -> int`, `cell(dataset, index) -> NDArray[np.float32]`.
+- Produces: `ControlStore.open(source) -> ControlStore` with `datasets() -> tuple[str, ...]`, `genes(dataset) -> GeneIndex`, `n_cells(dataset) -> int`, `cell(dataset, index) -> NDArray[np.float32]`, `prompt_sentence(dataset, index) -> str`.
+
+**Scope corrected by Task 0 rulings R1, R2 and R6.** The original plan assumed this store was the gene-list source for all 13 decoders. It is not:
+
+- `controls_sample.json` contains **only `k562` and `tahoe`**, 100 control cells each, so `datasets()` returns exactly those two. This store is about *control cells*, not gene lists.
+- **The gene list for every decoder comes from `decoders/<name>/mean_delta_global.json` key order** — that belongs to Task 10, not here. Verified: for both k562 and tahoe the mean_delta key set *and order* match this file's `genes` array exactly.
+- `genes(dataset)` therefore survives only for the two bundled datasets, and exists so Task 10 can **cross-validate** that the mean_delta key order agrees with it. That check is the only evidence we have that ruling R1 holds, so it must not be dropped.
+- Each cell carries a third field, `prompt_sentence` — a precomputed `Source:` string. Expose it via `prompt_sentence(dataset, index)`; Task 11 asserts `ranked_gene_sentence` reproduces it for all 200 cells.
+- This file is now an **optional** asset: it is fetched only when a bundled control cell or its gene list is actually requested. A caller supplying their own `CellProfile` never downloads 65 MB.
+
+Adjust the tests accordingly: `datasets()` is `("k562", "tahoe")` against the real file, the mini-repo fixture keeps two datasets so the offline tests are unchanged in shape, and add a test that `prompt_sentence` round-trips as a non-empty space-separated symbol string.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -724,7 +744,17 @@ git commit -m "feat: NumPy ExpressionDecoder with torch parity"
 
 **Interfaces:**
 - Consumes: `registry`, `ControlStore`, `ExpressionDecoder`, `CellProfile`, `GeneIndex`.
-- Produces: `DecoderContext(spec, repo, revision, genes, mean_delta, mean_delta_coverage, decoder, n_controls)` with `control(index=0) -> CellProfile` and `baseline(cell: CellProfile) -> NDArray[np.float32]`; `load_context(decoder: str, *, source: AssetSource | None = None) -> DecoderContext`.
+- Produces: `DecoderContext(spec, repo, revision, genes, mean_delta, decoder, n_controls)` with `control(index=0) -> CellProfile` and `baseline(cell: CellProfile) -> NDArray[np.float32]`; `load_context(decoder: str, *, source: AssetSource | None = None) -> DecoderContext`.
+
+**Reshaped by Task 0 rulings R1, R2, R3 and R5.** Three changes to what this task builds:
+
+1. **`genes` is built from `mean_delta_global.json` key order**, uppercased (R5 — seven of thirteen decoders have mixed-case keys). Not from `controls_sample.json`. One file now yields both the gene index and the mean-shift vector, which is why they cannot disagree.
+2. **`mean_delta_coverage` is deleted, along with the `MIN_MEAN_DELTA_COVERAGE` floor** (R3). If the gene list *is* the key list, a gene cannot be missing from it. Design §10 row 15 and approved deviation (c) dissolve with it; the other two deviations stand.
+3. **`control(index)` raises `NoBundledControlsError` for the eleven decoders without bundled cells** (R2), naming the decoder and pointing the caller at `CellProfile.from_mapping` and `profile_from_anndata`. `n_controls` is 100 for `k562` and `tahoe`, 0 otherwise.
+
+`load_context` must also **cross-validate where it can**: for a decoder with bundled controls, assert the mean_delta key order equals `ControlStore.genes(dataset)` and raise `AssetSchemaError` if not. This is the only runtime evidence that R1 holds for the other eleven decoders, where no independent gene list exists.
+
+Replace the three coverage tests with: `genes` matches mean_delta key order; mixed-case keys are uppercased; `control(0)` raises `NoBundledControlsError` on a no-controls decoder and returns a `bundled_control` profile on `k562`; the cross-validation raises when a corrupted fixture's two orders disagree.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -867,7 +897,12 @@ Expected: FAIL — module not found.
 
 - [ ] **Step 4: Implement `prompt.py`**
 
-Assembly is the f-string from design §2.2, exactly. `ranked_gene_sentence` sorts descending on value with ties broken by ascending gene index (deviation (a)), filters to strictly positive, then truncates to `k`; it returns the sentence and the count. `render_perturbation` dispatches on type: small molecule emits the three labelled lines; knockdown emits `Gene knockdown: ` plus the KG sentence; cytokine emits the symbol then its KG sentence; clinical emits the bare treatment name; combination joins rendered parts with `\n`. `build_prompt` checks modality against `ctx.spec.modalities` before touching the KG store, so a mismatch never pays for a 30 MB download. Afterwards it re-parses its own output and asserts the structural invariants in design §6.2, raising `ValidationError` if any fails.
+Assembly is the f-string from design §2.2, exactly. `ranked_gene_sentence` sorts descending on value with ties broken by ascending gene index (deviation (a)), filters to strictly positive, then truncates to `k`; it returns the sentence and the count. `render_perturbation` dispatches on type: small molecule emits the three labelled lines; knockdown emits `Gene knockdown: ` plus the KG sentence; **activation emits `Gene activation: ` plus the KG sentence (ruling R4)**; cytokine emits the symbol then its KG sentence; clinical emits the bare treatment name; combination joins rendered parts with `\n`.
+
+**Two additions from Task 0:**
+
+- **Label must agree with the decoder (R4).** `build_prompt` raises `DecoderModalityError` when a `GeneActivation` is paired with a decoder whose `genetic_label` is `"knockdown"`, or a `GeneKnockdown` with `norman`. Both are genetic, so the modality check alone will not catch it. Test both directions.
+- **The `prompt_sentence` golden (R6).** Bundled control cells ship a precomputed `Source:` string, and Task 0 confirmed it equals the card's `top_genes()` output. Add a `network`-marked test asserting `ranked_gene_sentence(cell_expression, ctx.genes)[0] == ctx.controls.prompt_sentence(dataset, i)` for **all 200 bundled cells** across `k562` and `tahoe`. This is a much wider net than the three captured prompt goldens and costs nothing — if tie-breaking deviation (a) ever changes a real Source string, 200 cells will find it where 3 might not. `build_prompt` checks modality against `ctx.spec.modalities` before touching the KG store, so a mismatch never pays for a 30 MB download. Afterwards it re-parses its own output and asserts the structural invariants in design §6.2, raising `ValidationError` if any fails.
 
 > Renderer separators for cytokine, clinical and combination are **assumptions** — design §10 rows 7–9, which Task 0 Step 7 tried and likely failed to settle. Each one gets a comment naming the row.
 

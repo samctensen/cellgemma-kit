@@ -155,11 +155,13 @@ def modalities_of(p: Perturbation) -> frozenset[Modality]: ...
 # registry.py
 @dataclass(frozen=True, slots=True)
 class DecoderSpec:
-    name: str                              # directory name under decoders/, and key in controls_sample.json
+    name: str                              # directory name under decoders/
     modalities: frozenset[Modality]        # what this decoder may be paired with
     keyed_by: Literal["dataset", "cell_line"]
     card_alias: str | None                 # e.g. "nadig/replogle" for the four cell-line decoders
     description: str
+    has_bundled_controls: bool             # R2: k562 and tahoe only
+    genetic_label: Literal["knockdown", "activation"] | None   # R4: "activation" for norman
 
 DECODERS: Mapping[str, DecoderSpec]        # 13 entries, see table below
 
@@ -496,14 +498,28 @@ The base install is what a queue worker or web backend imports. The consequence 
 
 ### 4.1 What is needed when
 
+> **Corrected by the Task 0 verification spike (2026-12-01).** The table below originally
+> made `controls_sample.json` mandatory for every prediction, on the belief that it was the
+> only source of each dataset's gene list. That is wrong: the file covers **only `k562` and
+> `tahoe`**. The gene list for all 13 decoders comes from `decoders/<name>/mean_delta_global.json`
+> key order, verified against both datasets where the two sources overlap — identical set and
+> identical order. See ledger rulings R1 and R2. The corrected table follows.
+
 | Asset | Size | Needed for | Fetched |
 |---|---|---|---|
-| `controls_sample.json` | 65.2 MB | **Every prediction** — it is the only known source of each dataset's gene list [card-summary], not just of example cells | First `load_context` of any decoder |
-| `decoders/<name>/{config.json, mean_delta_global.json, model.safetensors}` | ~0.6 MB each | Every prediction with that decoder | First `load_context(name)` |
+| `decoders/<name>/{config.json, mean_delta_global.json, model.safetensors}` | ~0.6 MB each | **Every prediction** with that decoder — `mean_delta_global.json` yields both the gene list and the mean-shift vector | First `load_context(name)` |
 | `kg_sentences.json` | 30.8 MB | Only genetic and cytokine perturbations | First KG lookup |
+| `controls_sample.json` | 65.2 MB | **Optional** — 100 bundled control cells for `k562` and `tahoe` only; nothing for the other 11 decoders | First request for a bundled control cell |
 | LM weights + tokenizer | 15.5 GB | Only `TransformersRunner` | By transformers, never by `assets/` |
 
-This revises the brief's framing: `controls_sample.json` is not an optional sample file, it is mandatory. A client doing only small-molecule work downloads ~66 MB once; a genetic screen ~97 MB.
+This is a better outcome than the original framing. The mandatory per-prediction asset is
+now **590 kB**, not 65 MB. A caller supplying their own `CellProfile` for a small-molecule
+screen downloads under a megabyte; one using a bundled `k562` control downloads ~66 MB; a
+genetic screen on bundled cells ~97 MB.
+
+The cost is that **eleven of thirteen decoders ship no control cells**, so using them
+requires the caller's own baseline profile — which makes design §9 question 2 (user-supplied
+profiles in v1) no longer optional. They are the only way to reach most of the model.
 
 ### 4.2 Fetching
 
