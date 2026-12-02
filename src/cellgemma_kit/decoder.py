@@ -1,0 +1,209 @@
+"""Stage two of CellGemma: a per-dataset MLP that turns a ranked gene list into expression values.
+
+This is a NumPy port of the model card's ``ExpressionDecoder`` so the library needs no torch.
+Because a wrong number here changes nothing upstream (the prompt and gene list are unaffected),
+the port is pinned to the card's own output by the golden fixtures in ``tests/fixtures/golden``.
+"""
+
+import itertools
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Self, cast
+
+import numpy as np
+import numpy.typing as npt
+from safetensors.numpy import load_file as _load_file  # pyright: ignore[reportUnknownVariableType]
+
+from cellgemma_kit.errors import (
+    AssetNotFoundError,
+    AssetSchemaError,
+    DecoderInputValueError,
+    DecoderShapeError,
+)
+
+Float32Array = npt.NDArray[np.float32]
+
+
+def load_file(path: Path) -> dict[str, Float32Array]:
+    """Read a safetensors file as NumPy arrays; every tensor in a decoder is float32."""
+    return cast("dict[str, Float32Array]", _load_file(path))
+
+
+# nn.BatchNorm1d's default ``eps``. It is a constructor argument, not a tensor, so it is absent
+# from the safetensors; the card builds ``BatchNorm1d(input_dim + 1)`` and so uses the default.
+_BN_EPS = np.float32(1e-5)
+
+# The card's output transform: ``eps`` offsets the control away from zero and is added at the end.
+_OUT_EPS = np.float32(1e-6)
+_MAX_EXP_ARG = np.float32(88.0)
+
+# Checkpoint layout: mlp.0 is the BatchNorm, then (Linear, ReLU) pairs at 1,3,5,..., then the
+# final Linear. ``bn0.*`` is the same module registered a second time under another name.
+_BN_FIELDS = ("weight", "bias", "running_mean", "running_var")
+
+
+@dataclass(frozen=True, slots=True)
+class DecoderConfig:
+    """The shape of a decoder, as stored in ``config.json``."""
+
+    input_dim: int
+    hidden_dims: tuple[int, ...]
+
+    @classmethod
+    def from_file(cls, path: str | Path) -> Self:
+        path = Path(path)
+        if not path.is_file():
+            message = f"decoder config {str(path)!r} does not exist"
+            raise AssetNotFoundError(message)
+        try:
+            raw: object = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            message = f"{path}: not readable JSON ({exc})"
+            raise AssetSchemaError(message) from exc
+        fields = cast("dict[str, object]", raw) if isinstance(raw, dict) else {}
+        input_dim = fields.get("input_dim")
+        hidden = fields.get("hidden_dims")
+        if (
+            not isinstance(input_dim, int)
+            or not _is_positive_int(input_dim)
+            or not isinstance(hidden, list)
+        ):
+            message = f"{path}: expected positive integer 'input_dim' and a list 'hidden_dims'"
+            raise AssetSchemaError(message)
+        widths = cast("list[object]", hidden)
+        if not all(isinstance(h, int) and _is_positive_int(h) for h in widths):
+            message = f"{path}: 'hidden_dims' must hold positive integers"
+            raise AssetSchemaError(message)
+        return cls(input_dim=input_dim, hidden_dims=tuple(cast("list[int]", widths)))
+
+
+def _count_non_finite(array: Float32Array) -> int:
+    return int(array.size - int(np.isfinite(array).sum()))
+
+
+def _is_positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _require(
+    weights: dict[str, Float32Array], name: str, shape: tuple[int, ...], source: str
+) -> Float32Array:
+    tensor = weights.get(name)
+    if tensor is None:
+        message = f"{source}: tensor {name!r} is missing"
+        raise AssetSchemaError(message)
+    if tensor.shape != shape:
+        message = f"{source}: tensor {name!r} has shape {tensor.shape}, expected {shape}"
+        raise AssetSchemaError(message)
+    return tensor.astype(np.float32, copy=False)
+
+
+class ExpressionDecoder:
+    """``BatchNorm -> (Linear, ReLU)* -> Linear`` followed by the card's control-scaled output."""
+
+    def __init__(
+        self,
+        config: DecoderConfig,
+        weights: dict[str, Float32Array],
+        *,
+        source: str = "decoder weights",
+    ) -> None:
+        self._config = config
+        width = config.input_dim + 1  # the control value is concatenated onto the features
+        bn = {f: _require(weights, f"mlp.0.{f}", (width,), source) for f in _BN_FIELDS}
+        for field in _BN_FIELDS:
+            alias = weights.get(f"bn0.{field}")
+            if alias is not None and (
+                alias.shape != bn[field].shape or not bool((alias == bn[field]).all())
+            ):
+                message = f"{source}: 'bn0.{field}' and 'mlp.0.{field}' differ; which is meant?"
+                raise AssetSchemaError(message)
+        # Eval-mode BatchNorm is a per-feature affine map; fold it once.
+        scale = bn["weight"] / np.sqrt(bn["running_var"] + _BN_EPS)
+        self._bn_scale: Float32Array = scale.astype(np.float32)
+        self._bn_shift: Float32Array = (bn["bias"] - bn["running_mean"] * scale).astype(np.float32)
+
+        dims = (width, *config.hidden_dims, 1)
+        self._layers: list[tuple[Float32Array, Float32Array]] = []
+        for i, (d_in, d_out) in enumerate(itertools.pairwise(dims)):
+            index = 1 + 2 * i
+            self._layers.append(
+                (
+                    _require(weights, f"mlp.{index}.weight", (d_out, d_in), source),
+                    _require(weights, f"mlp.{index}.bias", (d_out,), source),
+                )
+            )
+
+    @classmethod
+    def from_files(cls, config_path: str | Path, weights_path: str | Path) -> Self:
+        config = DecoderConfig.from_file(config_path)
+        weights_path = Path(weights_path)
+        if not weights_path.is_file():
+            message = f"decoder weights {str(weights_path)!r} do not exist"
+            raise AssetNotFoundError(message)
+        try:
+            weights = load_file(weights_path)
+        except Exception as exc:
+            message = f"{weights_path}: not a readable safetensors file ({exc})"
+            raise AssetSchemaError(message) from exc
+        return cls(config, weights, source=str(weights_path))
+
+    @property
+    def config(self) -> DecoderConfig:
+        return self._config
+
+    def __call__(self, features: Float32Array, control: Float32Array) -> Float32Array:
+        """Residual expression for each row: ``features`` is (n, input_dim), ``control`` is (n,)."""
+        feats = self._checked(features, control)
+        ctrl = np.asarray(control, dtype=np.float32)
+        h = np.empty((feats.shape[0], feats.shape[1] + 1), dtype=np.float32)
+        h[:, :-1] = feats
+        h[:, -1] = ctrl
+        h = h * self._bn_scale + self._bn_shift
+        *hidden, last = self._layers
+        for weight, bias in hidden:
+            h = np.maximum(h @ weight.T + bias, np.float32(0.0))
+        x = (h @ last[0].T + last[1])[:, 0]
+        return self.output_transform(x, ctrl)
+
+    def _checked(self, features: Float32Array, control: Float32Array) -> Float32Array:
+        shape = tuple(features.shape)
+        width = self._config.input_dim
+        if len(shape) != 2 or shape[1] != width:  # noqa: PLR2004
+            what = "features"
+            raise DecoderShapeError(what, actual=shape, expected=f"(n, {width})")
+        if tuple(control.shape) != (shape[0],):
+            what = "control"
+            expected = f"({shape[0]},), one per feature row"
+            raise DecoderShapeError(what, actual=tuple(control.shape), expected=expected)
+        with np.errstate(over="ignore"):  # a float64 beyond float32 range becomes inf, caught below
+            feats = np.asarray(features, dtype=np.float32)
+            ctrl = np.asarray(control, dtype=np.float32)
+        for what, array in (("features", feats), ("control", ctrl)):
+            bad = _count_non_finite(array)
+            if bad:
+                raise DecoderInputValueError(what, count=bad)
+        return feats
+
+    @staticmethod
+    def output_transform(x: Float32Array, control: Float32Array) -> Float32Array:
+        """The card's ELU-like output: ``x`` where positive, else a control-scaled exponential."""
+        ctrl_safe = control + _OUT_EPS
+        nonneg = x >= 0
+        ctrl_safe[nonneg] = control[nonneg] - _OUT_EPS
+        # Only non-positive logits take the exponential branch. Evaluating it for large positive
+        # logits would overflow float32 in a branch ``where`` then discards.
+        neg = x <= 0
+        neg_delta = np.zeros_like(x)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            exp_term = np.minimum(x[neg] / ctrl_safe[neg], _MAX_EXP_ARG)
+            neg_delta[neg] = ctrl_safe[neg] * (np.exp(exp_term) - np.float32(1.0))
+        pos = x > 0
+        neg_delta[pos] = x[pos]
+        out = neg_delta + _OUT_EPS
+        bad = _count_non_finite(out)
+        if bad:
+            message = f"decoder produced {bad} non-finite value(s) from finite inputs"
+            raise FloatingPointError(message)
+        return out

@@ -115,6 +115,25 @@ class InternalWhitespaceError(ValidationError):
         super().__init__(f"Gene symbol {raw!r} contains internal whitespace")
 
 
+class DecoderShapeError(ValidationError):
+    """An array handed to the decoder does not have the shape its checkpoint expects."""
+
+    def __init__(self, what: str, *, actual: tuple[int, ...], expected: str) -> None:
+        self.what = what
+        self.actual = actual
+        self.expected = expected
+        super().__init__(f"Decoder {what} has shape {actual}; expected {expected}")
+
+
+class DecoderInputValueError(ValidationError):
+    """Decoder inputs hold NaN or infinity, which no weights can turn into a meaningful value."""
+
+    def __init__(self, what: str, *, count: int) -> None:
+        self.what = what
+        self.count = count
+        super().__init__(f"Decoder {what} holds {count} value(s) that are not finite")
+
+
 class DecoderModalityError(ValidationError):
     """The decoder does not accept the perturbation's modality."""
 
