@@ -644,7 +644,9 @@ All runners must guarantee, and prove at construction time (`RunnerPreflightErro
 
 1. The wrapped prompt tokenises with exactly one BOS, at position 0.
 2. `<turn|>` is a single known token and is a stop condition alongside EOS.
-3. A canary such as `+TP53 -MYC` tokenises to the expected small number of tokens — evidence that the gene-extended vocabulary is the one actually loaded.
+3. The canary `+TP53 -MYC` tokenises to **exactly 4** tokens — evidence that the gene-extended vocabulary is the one actually loaded.
+
+   Measured against `tokenizer.json` at the pinned revision `6212145e0131d3744171739ea5232afc6aaa7c76`: `['+', 'TP53', '▁-', 'MYC']`. The vocabulary holds 282240 tokens against stock Gemma 3's 262144, and every gene symbol sits in the added range (`TP53` 278352, `MYC` 277135, `EGFR` 272125, `BRCA1` 280167) while `+` (236862) and `▁-` (753) are ordinary stock tokens. On a stock vocabulary `TP53` and `MYC` each split into two or more pieces, putting the canary at six or more — so a `<= 6` bound would pass the very vocabulary this check exists to reject, and the test must be equality. Re-measure if `DEFAULT_REVISION` moves.
 4. No chat template, system prompt or thinking token is applied by the runner or the server.
 
 And per request: `prompt_tokens + max_new_tokens <= 16384`, else `ContextOverflowError` before generation. Truncation is reported through `finish_reason="length"`, never hidden.
