@@ -137,28 +137,27 @@ def test_a_decoder_without_controls_has_no_knowable_target(bare_ctx: DecoderCont
     assert float(np.expm1(p.expression.astype(np.float64)).sum()) == pytest.approx(1000.0)
 
 
-def test_a_target_sum_far_from_the_decoders_measured_one_warns(
-    tiny_adata: AData, mini_ctx: DecoderContext
-) -> None:
-    with (
-        USER_DATA,
-        pytest.warns(CellGemmaKitWarning, match=r"target_sum=10000 differs from the 414"),
-    ):
-        profile_from_anndata(
-            tiny_adata, mini_ctx, counts=True, min_coverage=0.0, target_sum=10_000.0
-        )
-
-
-def test_a_target_sum_matching_the_measured_one_stays_quiet(
-    tiny_adata: AData, mini_ctx: DecoderContext
+@pytest.mark.parametrize(
+    ("ratio", "warns"),
+    [
+        (1.005, False),  # just inside the 1% tolerance, either side
+        (0.995, False),
+        (1.02, True),  # just outside it
+        (0.98, True),
+        (10_000.0 / 12_142.0, True),  # scanpy's usual 1e4 against k562's real 12142: 17.6% off
+    ],
+)
+def test_a_target_sum_is_warned_about_only_beyond_one_percent_of_the_measured_one(
+    tiny_adata: AData, mini_ctx: DecoderContext, ratio: float, *, warns: bool
 ) -> None:
     measured = float(np.expm1(mini_ctx.control(0).expression.astype(np.float64)).sum())
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         profile_from_anndata(
-            tiny_adata, mini_ctx, counts=True, min_coverage=0.0, target_sum=measured
+            tiny_adata, mini_ctx, counts=True, min_coverage=0.0, target_sum=measured * ratio
         )
-    assert [str(w.message) for w in caught if "differs" in str(w.message)] == []
+    differs = [w for w in caught if "differs from" in str(w.message)]
+    assert bool(differs) is warns
 
 
 @pytest.mark.parametrize("bad", [0.0, -5.0, float("nan"), float("inf")])
@@ -231,6 +230,11 @@ def test_mask_selects_the_pseudobulk_population(
     # Independent oracle: anndata's own subsetting to that one cell, no mask at all.
     only = _profile(tiny_adata[["c0"]].copy(), mini_ctx, counts=True, min_coverage=0.0)
     np.testing.assert_array_equal(b.expression, only.expression)
+    # A selection that is not a prefix of the rows, so positions and slices cannot coincide.
+    middle = np.array([False, True, False])
+    c = _profile(tiny_adata, mini_ctx, mask=middle, counts=True, min_coverage=0.0)
+    oracle = _profile(tiny_adata[["c1"]].copy(), mini_ctx, counts=True, min_coverage=0.0)
+    np.testing.assert_array_equal(c.expression, oracle.expression)
 
 
 def test_a_series_mask_aligned_to_obs_names_works(
@@ -298,7 +302,7 @@ def test_sparse_and_dense_matrices_give_the_same_profile(
     a = _profile(_adata(dense, list(tiny_adata.var_names)), mini_ctx, **kwargs)
     csr = _adata(sparse.csr_matrix(dense), list(tiny_adata.var_names))
     b = _profile(csr, mini_ctx, **kwargs)
-    c = _profile(csr, mini_ctx, mask=np.array([True, True, False]), **kwargs)
+    c = _profile(csr, mini_ctx, mask=np.array([True, False, True]), **kwargs)
     np.testing.assert_allclose(a.expression, b.expression, rtol=1e-6)
     assert (a.expression != c.expression).any()
 
@@ -331,18 +335,43 @@ def test_a_missing_symbols_column_names_the_columns(
 def test_variables_with_no_symbol_are_skipped_but_still_count_in_the_library(
     bare_ctx: DecoderContext,
 ) -> None:
-    # Two panel genes holding 2 and 1, and four variables with no usable symbol (two missing,
-    # two blank, which must not collide with each other) holding 7 in all: library 10, so with
-    # target 10 the profile values are log1p of the raw 2 and 1.
+    # Unsymboled variables (two missing, two blank, which must not collide with each other)
+    # sit before, between and after the two panel genes, so the kept ones are not a prefix.
+    # Counts: gapdh 2, actb 1, the four others 7 in all; library 10, target 10, so the
+    # profile values are log1p of the raw 2 and 1 and each lands on its own gene.
     adata = _adata(
-        np.array([[2.0, 1.0, 3.0, 2.0, 1.0, 1.0]], dtype=np.float32), list("abcdef")
+        np.array([[4.0, 2.0, 2.0, 1.0, 1.0, 0.0]], dtype=np.float32), list("abcdef")
     )
     gapdh, actb = bare_ctx.genes.symbols[:2]
-    adata.var["symbol"] = [gapdh, actb, None, None, "", "  "]
+    adata.var["symbol"] = [None, gapdh, "", actb, None, "  "]
     p = _profile(
         adata, bare_ctx, gene_symbols="symbol", counts=True, min_coverage=0.0, target_sum=10.0
     )
     np.testing.assert_allclose(p.expression[:2], [np.log1p(2.0), np.log1p(1.0)], rtol=1e-6)
+    assert not p.expression[2:].any()
+
+
+def test_an_unsymboled_variable_first_does_not_shift_every_gene_by_one(
+    bare_ctx: DecoderContext,
+) -> None:
+    gapdh, actb = bare_ctx.genes.symbols[:2]
+    adata = _adata(np.array([[5.0, 2.0, 1.0]], dtype=np.float32), ["x", gapdh, actb])
+    adata.var["symbol"] = [None, gapdh, actb]
+    p = _profile(
+        adata, bare_ctx, gene_symbols="symbol", counts=True, min_coverage=0.0, target_sum=8.0
+    )
+    np.testing.assert_allclose(p.expression[:2], [np.log1p(2.0), np.log1p(1.0)], rtol=1e-6)
+
+
+def test_variable_order_does_not_matter(tiny_adata: AData, mini_ctx: DecoderContext) -> None:
+    n: int = tiny_adata.n_vars
+    order = [(i * 7) % n for i in range(n)]  # a permutation: 7 is coprime to 32
+    assert sorted(order) == list(range(n))
+    assert order != list(range(n))
+    shuffled = _adata(tiny_adata.X[:, order], [tiny_adata.var_names[i] for i in order])
+    a = _profile(tiny_adata, mini_ctx, counts=True, min_coverage=0.0)
+    b = _profile(shuffled, mini_ctx, counts=True, min_coverage=0.0)
+    np.testing.assert_allclose(a.expression, b.expression, rtol=1e-6)
 
 
 def test_symbols_that_collide_after_normalisation_are_refused(mini_ctx: DecoderContext) -> None:

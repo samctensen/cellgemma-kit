@@ -47,13 +47,21 @@ two stages share one gene list and one dataset, which is why this library keeps 
 
 Python 3.11 or newer.
 
-| Command | Adds | You need it for |
+**cellgemma-kit is not published on PyPI yet.** Install it from a source checkout:
+
+```bash
+git clone <this repository> && cd cellgemma-kit
+pip install -e .            # the base row below
+pip install -e '.[http]'    # or any extra from the table
+```
+
+| Extra | Adds | You need it for |
 |---|---|---|
-| `pip install cellgemma-kit` | numpy, huggingface_hub, safetensors | prompts, parsing, decoding, bundled controls |
-| `pip install 'cellgemma-kit[http]'` | httpx2 | the served runner (`OpenAICompatRunner`) |
-| `pip install 'cellgemma-kit[torch]'` | torch, transformers, accelerate | the local runner (`TransformersRunner`) |
-| `pip install 'cellgemma-kit[anndata]'` | anndata | `cellgemma_kit.anndata` |
-| `pip install 'cellgemma-kit[all]'` | all of the above | everything |
+| (none) | numpy, huggingface_hub, safetensors, filelock | prompts, parsing, decoding, bundled controls |
+| `[http]` | httpx2 | the served runner (`OpenAICompatRunner`) |
+| `[torch]` | torch, transformers, accelerate | the local runner (`TransformersRunner`) |
+| `[anndata]` | anndata | `cellgemma_kit.anndata` |
+| `[all]` | all of the above | everything |
 
 `import cellgemma_kit` never imports torch, transformers, httpx2 or anndata; the module that needs
 one raises an error naming the extra if it is missing.
@@ -79,9 +87,9 @@ prediction = cg.predict(GeneKnockdown("MYC"), decoder="k562")
 print(prediction.top(10))  # (gene, predicted log-fold change) pairs
 ```
 
-Constructing the runner runs a start-up check against the server (a single BOS token at the start,
-the turn-end token being one token, a canary that tokenises to four tokens, and no hidden
-template on the generation path) and raises `RunnerPreflightError` if any of it fails. That check
+Constructing the runner runs a start-up check against the server (five checks: the served model id is
+listed, a single BOS token at the start, the turn-end token being one token, a canary that
+tokenises to four tokens, and no hidden template on the generation path) and raises `RunnerPreflightError` if any of it fails. That check
 is the protection against a server that silently changes the prompt, and it has not yet been run
 against a real server (see Status).
 `preflight=False` skips it and marks every prediction's provenance `prompt_validated=False`.

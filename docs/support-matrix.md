@@ -12,7 +12,6 @@ Tests ran on arm64 only.
 
 | Claim | How | Needs |
 |---|---|---|
-| The network tier (7 tests) passes from a genuinely cold start | `HF_HOME` and `CELLGEMMA_KIT_CACHE` both empty: 93 MB fetched to the hub cache, 68 MB of kit cache built, arm64 only (x86 unverified) | network tier |
 | Prompts match Google's model-card code byte for byte | 3 captured prompts, produced by running the card's code (`k562` MYC knockdown; `tahoe` Panobinostat on two cells) | network tier |
 | The `Source:` sentence matches the one shipped in the model repo | all 100 `k562` and 100 `tahoe` bundled cells | network tier |
 | NumPy decoder matches the card's PyTorch decoder | 1e-5 absolute, real `k562` weights, three fixed synthetic inputs (0, 10 and 200 ranked genes); no real model output was decoded | offline |
@@ -29,8 +28,9 @@ Its tests use a mock transport. Open, all **GPU**:
 - A real vLLM, SGLang or llama.cpp build exposes `/tokenize`, returns the token list the
   start-up check expects, and adds nothing to the prompt on `/v1/completions` (no extra BOS, no
   template). This is the item that could force a redesign.
-- The start-up check's four guarantees hold on the real checkpoint (one BOS at position 0,
-  `<turn|>` a single token, the canary `+TP53 -MYC` exactly four tokens, matching prompt length).
+- The start-up check's five checks pass on the real checkpoint (the served model id is listed; one
+  BOS at position 0; `<turn|>` a single token; the canary `+TP53 -MYC` exactly four tokens; matching
+  prompt length on the generation path).
 - A server's own sampling defaults do not override the explicit `top_k` and `top_p` the runner
   sends, and the knobs are honoured when sent.
 
@@ -62,8 +62,16 @@ behaviour below is a belief encoded in that stand-in, not an observation. Open, 
 11. Splatting a real `BatchEncoding` into `generate` yields only keyword arguments `generate`
     accepts. A tokenizer that also emitted `token_type_ids` would break it.
 
-Disproved since the first list: the worry that gene tokens are flagged special in the tokenizer and
-would be deleted by `skip_special_tokens` (0 of 20,096 extended tokens are special).
+
+## Measured by hand, not by a test
+
+True when measured; nothing in this repository would notice if they stopped being true.
+
+- **Cold-start network run.** The 7-test network tier passed with `HF_HOME` and
+  `CELLGEMMA_KIT_CACHE` both empty: 93 MB fetched to the hub cache, 68 MB of kit cache built.
+  arm64 only; x86 unverified. (A run from a warm cache proves nothing about fetching.)
+- **Gene tokens are not special.** 0 of 20,096 gene-extended tokens are flagged special in the
+  tokenizer, so `skip_special_tokens` does not delete them. This disproved an earlier worry.
 
 ## Not established, whichever runner
 
@@ -71,8 +79,8 @@ would be deleted by `skip_special_tokens` (0 of 20,096 extended tokens are speci
   library size (measured from their bundled controls). For the other eleven decoders it is not
   discoverable from any published asset, and those are the decoders that need a user-supplied
   baseline. `profile_from_anndata(counts=True)` refuses them without `target_sum=`. The measured
-  size comes from the first bundled control, on the evidence that all 100 cells of each dataset
-  share one size.
+  size comes from the first bundled control; a network-tier test checks that all 100 cells of each
+  dataset still share one size and that it is the one the error message quotes.
 - **Only `uM` concentrations** have been shown in the training prompts; other units are refused.
 - **Sampled output is not reproducible across runners.** Greedy decoding
   (`GenerationConfig(do_sample=False)`) is the only setting where two runs should agree, and
