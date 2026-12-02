@@ -176,7 +176,8 @@ def profile_from_anndata(  # noqa: PLR0913
     ``scanpy.pp.normalize_total`` then ``log1p``. The library size is the sum over *all*
     variables of ``adata``, including genes outside the decoder's panel, so extra genes dilute
     the panel as they would in the training data. The target size is measured from the decoder's
-    bundled controls, which only ``k562`` and ``tahoe`` have; any other decoder needs
+    bundled controls (12142 for ``k562``, 1543 for ``tahoe``, so scanpy's usual 10000 would be
+    1.2x and 6.5x off), which only those two decoders have; any other decoder needs
     ``target_sum=`` (else ``ProfileTargetUnknownError``). ``counts=False``: the matrix is already
     normalised and logged; the selected cells' mean is taken and ``CellProfile`` range-checks it.
     The mean of log values is not the log of the summed counts, so the two modes differ.
@@ -263,18 +264,6 @@ def predictions_to_anndata(predictions: Sequence[Prediction]) -> "AnnData":
                 actual=item.genes.fingerprint,
                 what="prediction gene fingerprint",
             )
-    obs = pandas.DataFrame(
-        {
-            "decoder": [p.provenance.decoder for p in items],
-            "perturbation": [p.prompt.perturbation_text for p in items],
-            "tag": pandas.array([p.tag for p in items], dtype="string"),
-            "kept_fraction": [p.response.report.kept_fraction for p in items],
-            "truncated": [p.response.report.truncated for p in items],
-            "control_origin": [p.provenance.control_origin for p in items],
-            "prompt_validated": [p.provenance.prompt_validated for p in items],
-        },
-        index=[str(i) for i in range(len(items))],
-    )
     provenance = [p.provenance for p in items]
     uns: dict[str, Any] = {
         "kit_version": _collapse([v.kit_version for v in provenance]),
@@ -287,10 +276,10 @@ def predictions_to_anndata(predictions: Sequence[Prediction]) -> "AnnData":
         ),
         "genes_fingerprint": first.genes.fingerprint,
     }
+    # Built without DataFrame arguments on purpose: anndata 0.13 on pandas 3 reads a deprecated
+    # pandas option whenever it is handed a frame, and the warning would land in the caller's code.
     result: AnnData = anndata.AnnData(
         X=_stack([p.expression for p in items]),
-        obs=obs,
-        var=pandas.DataFrame(index=list(first.genes.symbols)),
         layers={
             "lfc": _stack([p.lfc for p in items]),
             "baseline": _stack([p.baseline for p in items]),
@@ -298,4 +287,12 @@ def predictions_to_anndata(predictions: Sequence[Prediction]) -> "AnnData":
         },
         uns={"cellgemma_kit": uns},
     )
+    result.var_names = list(first.genes.symbols)
+    result.obs["decoder"] = [p.provenance.decoder for p in items]
+    result.obs["perturbation"] = [p.prompt.perturbation_text for p in items]
+    result.obs["tag"] = pandas.array([p.tag for p in items], dtype="string")
+    result.obs["kept_fraction"] = [p.response.report.kept_fraction for p in items]
+    result.obs["truncated"] = [p.response.report.truncated for p in items]
+    result.obs["control_origin"] = [p.provenance.control_origin for p in items]
+    result.obs["prompt_validated"] = [p.provenance.prompt_validated for p in items]
     return result

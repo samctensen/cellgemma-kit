@@ -31,8 +31,9 @@ from cellgemma_kit.prediction import Prediction
 from cellgemma_kit.profile import CellProfile
 from conftest import AData, make_adata
 
-# anndata 0.13 on pandas 3 warns about a pandas option whenever an AnnData is built, including
-# inside predictions_to_anndata. Muting that one message here leaves every other warning fatal.
+# anndata 0.13 on pandas 3 warns about a pandas option whenever it is handed a DataFrame, which
+# the fixtures and some tests do. Muting that one message here leaves every other warning fatal.
+# predictions_to_anndata avoids it and has a test that unmutes it.
 pytestmark = pytest.mark.filterwarnings(
     "ignore:The 'future.infer_string' option is deprecated:Warning"
 )
@@ -129,6 +130,9 @@ def test_a_decoder_without_controls_has_no_knowable_target(bare_ctx: DecoderCont
     with pytest.raises(ProfileTargetUnknownError, match="sciplex") as info:
         profile_from_anndata(adata, ctx, counts=True)
     assert info.value.decoder == "sciplex"
+    # The scale of what a guess would get wrong is in the message: both measured sizes.
+    assert "12142" in str(info.value)
+    assert "1543" in str(info.value)
     p = _profile(adata, ctx, counts=True, target_sum=1000.0)  # the caller supplied it
     assert float(np.expm1(p.expression.astype(np.float64)).sum()) == pytest.approx(1000.0)
 
@@ -512,6 +516,16 @@ def test_predictions_spanning_two_gene_fingerprints_raise(
         predictions_to_anndata(mixed_predictions)
     assert info.value.expected == mixed_predictions[0].genes.fingerprint
     assert info.value.actual == mixed_predictions[1].genes.fingerprint
+
+
+def test_building_the_result_emits_no_warning_of_its_own(
+    two_predictions: list[Prediction],
+) -> None:
+    # The module mutes anndata's pandas deprecation notice for the test fixtures; this test
+    # unmutes everything, because that notice must not reach a caller of the library.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _out(two_predictions)
 
 
 def test_no_predictions_is_an_error_not_an_empty_object() -> None:

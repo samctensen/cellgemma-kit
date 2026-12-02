@@ -356,8 +356,10 @@ class ProfileTargetUnknownError(ProfileError):
         super().__init__(
             f"Decoder {decoder!r} ships no bundled control cells, so the library size its "
             f"dataset was normalised to cannot be measured, and guessing one would give "
-            f"confident wrong predictions. Pass target_sum= if you know it, or normalise and "
-            f"log1p the data yourself and pass counts=False"
+            f"confident wrong predictions (the two measurable decoders were normalised to 12142 "
+            f"for k562 and 1543 for tahoe, so the usual 10000 would be 1.2x and 6.5x off). "
+            f"Pass target_sum= if you know it, or normalise and log1p the data yourself and "
+            f"pass counts=False"
         )
 
 

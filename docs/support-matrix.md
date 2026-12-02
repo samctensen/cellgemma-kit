@@ -12,6 +12,7 @@ Tests ran on arm64 only.
 
 | Claim | How | Needs |
 |---|---|---|
+| The network tier (7 tests) passes from a genuinely cold start | `HF_HOME` and `CELLGEMMA_KIT_CACHE` both empty: 93 MB fetched to the hub cache, 68 MB of kit cache built, arm64 only (x86 unverified) | network tier |
 | Prompts match Google's model-card code byte for byte | 3 captured prompts, produced by running the card's code (`k562` MYC knockdown; `tahoe` Panobinostat on two cells) | network tier |
 | The `Source:` sentence matches the one shipped in the model repo | all 100 `k562` and 100 `tahoe` bundled cells | network tier |
 | NumPy decoder matches the card's PyTorch decoder | 1e-5 absolute, real `k562` weights, three fixed synthetic inputs (0, 10 and 200 ranked genes); no real model output was decoded | offline |
@@ -81,6 +82,15 @@ would be deleted by `skip_special_tokens` (0 of 20,096 extended tokens are speci
 - **Scientific accuracy.** Nothing here measures how close predictions are to real experiments.
   The model card reports margins over the mean-shift baseline that vary from large to inside the
   error bars depending on the benchmark; that is why `Prediction.baseline` is always exposed.
+
+## Known warning from a dependency
+
+With pandas 3.1.2 and anndata 0.13.4, anndata emits `Pandas4Warning: The 'future.infer_string'
+option is deprecated` whenever it is handed a pandas DataFrame, and again when writing `.h5ad`.
+`predictions_to_anndata` builds its result without passing frames, so constructing it is silent
+(tested with warnings as errors). The warning can still appear when you pass your own
+`DataFrame`s to `AnnData`, or call `write_h5ad` on the result. It is anndata's to fix; this
+library does not suppress it.
 
 ## What the next GPU run fills in
 
