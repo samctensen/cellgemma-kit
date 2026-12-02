@@ -1,4 +1,5 @@
 import copy
+import importlib.metadata
 import json
 import pickle
 from collections.abc import Callable
@@ -7,6 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from cellgemma_kit import prediction as prediction_module
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.constants import TASK_MEAN_GLOBAL_RESIDUAL
 from cellgemma_kit.context import DecoderContext, load_context
@@ -14,8 +16,9 @@ from cellgemma_kit.decoder import ExpressionDecoder, Float32Array, decode, featu
 from cellgemma_kit.errors import CellGemmaKitWarning, ContextMismatchError, TruncatedOutputError
 from cellgemma_kit.genes import GeneIndex
 from cellgemma_kit.parse import parse_response
-from cellgemma_kit.perturbations import RawPerturbation
+from cellgemma_kit.perturbations import GeneKnockdown, RawPerturbation
 from cellgemma_kit.prediction import Prediction
+from cellgemma_kit.profile import CellProfile
 from cellgemma_kit.prompt import Prompt, build_prompt
 from cellgemma_kit.runners import GenerationConfig
 from mini_repo import MINI_REPO_DIR
@@ -221,6 +224,36 @@ def test_default_provenance_is_honest_about_what_it_does_not_know(
     assert (p.control_origin, p.prompt_validated) == ("bundled_control", True)
     assert (p.repo, p.revision) == (mini_ctx.repo, mini_ctx.revision)
     assert p.genes_fingerprint == mini_ctx.genes.fingerprint
+    assert p.kit_version == importlib.metadata.version("cellgemma-kit")
+
+
+def test_the_recorded_kit_version_is_whatever_kit_version_reports(
+    mini_ctx: DecoderContext, a_prompt: APrompt, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A constant equal to the installed version would pass the metadata assertion above.
+    monkeypatch.setattr(prediction_module, "kit_version", lambda: "9.9.9-test")
+    pred = decode(
+        parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx
+    )
+    assert pred.provenance.kit_version == "9.9.9-test"
+
+
+class _StubKG:
+    def sentence(self, gene: str) -> str:
+        return f"{gene} is a gene."
+
+
+def test_a_user_supplied_cell_is_recorded_as_a_user_origin(mini_ctx: DecoderContext) -> None:
+    control = mini_ctx.control(0)
+    with pytest.warns(CellGemmaKitWarning):
+        cell = CellProfile.from_mapping(
+            dict(zip(mini_ctx.genes.symbols, control.expression.tolist(), strict=True)),
+            mini_ctx.genes,
+        )
+    assert cell.origin == "user"
+    prompt = build_prompt(cell, GeneKnockdown("MYC"), mini_ctx, kg=_StubKG())
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), prompt, mini_ctx)
+    assert pred.provenance.control_origin == "user"
 
 
 def test_the_caller_supplies_only_runner_generation_and_runner_validated(
@@ -371,8 +404,15 @@ def test_decode_refuses_a_response_parsed_against_another_gene_list(
     other = _other_genes_agreeing_on_myc(mini_ctx)
     r = parse_response("+MYC", other, finish_reason="stop")
     assert r.calls[0].index == mini_ctx.genes.symbols.index("MYC")
-    with pytest.raises(ContextMismatchError):
-        decode(r, a_prompt(mini_ctx), mini_ctx)
+    prompt = a_prompt(mini_ctx)
+    # The prompt agrees with ctx and the response does not, so the two fingerprints differ and a
+    # raise that reported the prompt's instead of the response's would be visible.
+    assert prompt.genes_fingerprint == mini_ctx.genes.fingerprint != r.genes_fingerprint
+    with pytest.raises(ContextMismatchError) as exc:
+        decode(r, prompt, mini_ctx)
+    assert exc.value.what == "response gene fingerprint"
+    assert exc.value.expected == mini_ctx.genes.fingerprint
+    assert exc.value.actual == r.genes_fingerprint
 
 
 @pytest.mark.parametrize("route", ["copy", "deepcopy", "pickle", "replace"])
