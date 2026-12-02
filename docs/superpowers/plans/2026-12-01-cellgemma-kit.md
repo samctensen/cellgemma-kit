@@ -402,7 +402,30 @@ git commit -m "feat: decoder registry with modality gating"
 **Interfaces:**
 - Produces: `AssetSource` protocol with `repo: str`, `revision: str`, `path(filename: str) -> Path`; `HubSource(repo=DEFAULT_REPO, revision=DEFAULT_REVISION)`; `LocalDirSource(path: Path, revision: str = "local")`; `default_source() -> AssetSource`. A `mini_source` pytest fixture every later test uses.
 
-The mini repo mirrors the real layout with ~30 genes: `controls_sample.json` (two datasets — one small-molecule, one genetic — three control cells each), `kg_sentences.json` (six genes), `decoders/{mini_sm,mini_gen}/{config.json,mean_delta_global.json,model.safetensors}` with random weights in the real key layout.
+The mini repo mirrors the real layout. **Built in Task 5; its actual shape, which later tasks must use, is:**
+
+| Decoder | Modality | Controls | `mean_delta` keys | Gene panel |
+|---|---|---|---|---|
+| `k562` | genetic | 3 cells | 30, all uppercase | `MINI_GENES` (30) |
+| `tahoe` | small molecule | 3 cells | 30, all mixed-case | `MINI_GENES` (30) |
+| `sciplex` | small molecule | **none** | 24, all mixed-case | a reversed 24-gene subset |
+
+Real registry names are used rather than invented ones, because the registry rejects
+unknown decoders and `has_bundled_controls` must agree with it — and it does: `k562` and
+`tahoe` have controls in both, `sciplex` in neither.
+
+Three deliberate asymmetries, each making a later requirement testable that a uniform
+fixture would hide: `sciplex` has **no controls** (so Task 10's `NoBundledControlsError`
+has something to fire on); `tahoe` and `sciplex` have **mixed-case** `mean_delta` keys
+while `k562` does not (Task 10 must uppercase, and a naive implementation passes if every
+fixture decoder is already uppercase); and `sciplex`'s **panel differs** from the others,
+so any task assuming one global gene list breaks loudly. Use
+`MINI_DECODER_GENES[decoder]`, never `MINI_GENES`, for per-decoder work.
+
+Constants exported from `tests/mini_repo.py`: `MINI_DECODERS`, `MINI_DATASETS`,
+`MINI_GENES`, `MINI_DECODER_GENES`, `MINI_MIXED_CASE_DECODERS`,
+`MINI_DECODERS_WITHOUT_CONTROLS`. `corrupt_mini_repo(tmp_path, kind)` ships 13 kinds,
+raises `ValueError` on an unknown kind and `RuntimeError` if a kind changes nothing.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -561,23 +584,23 @@ Adjust the tests accordingly: `datasets()` is `("k562", "tahoe")` against the re
 def test_datasets_and_gene_index(mini_source):
     cs = ControlStore.open(mini_source)
     assert set(cs.datasets()) == set(MINI_DATASETS)
-    assert len(cs.genes("mini_gen")) == len(MINI_GENES)
+    assert len(cs.genes("k562")) == len(MINI_GENES)
 
 def test_cell_vector_is_aligned_and_float32(mini_source):
     cs = ControlStore.open(mini_source)
-    assert cs.cell("mini_gen", 0).shape == (len(cs.genes("mini_gen")),)
-    assert cs.cell("mini_gen", 0).dtype == np.float32
+    assert cs.cell("k562", 0).shape == (len(cs.genes("k562")),)
+    assert cs.cell("k562", 0).dtype == np.float32
 
 def test_out_of_range_cell_index_raises(mini_source):
     with pytest.raises(IndexError):
-        ControlStore.open(mini_source).cell("mini_gen", 999)
+        ControlStore.open(mini_source).cell("k562", 999)
 
 def test_cells_are_memory_mapped_not_loaded(mini_source):
-    assert isinstance(ControlStore.open(mini_source).cell("mini_gen", 0).base, np.memmap)
+    assert isinstance(ControlStore.open(mini_source).cell("k562", 0).base, np.memmap)
 
 @pytest.mark.parametrize("corruption", ["missing_genes_key", "ragged_expression", "duplicate_symbol", "negative_value"])
 def test_corrupt_controls_raise_asset_schema_error_naming_the_dataset(tmp_path, corruption):
-    with pytest.raises(AssetSchemaError, match="mini_gen"):
+    with pytest.raises(AssetSchemaError, match="k562"):
         ControlStore.open(corrupt_mini_repo(tmp_path, corruption))
 ```
 
@@ -760,32 +783,32 @@ Replace the three coverage tests with: `genes` matches mean_delta key order; mix
 
 ```python
 def test_load_context_assembles_genes_mean_delta_and_decoder(mini_source):
-    ctx = load_context("mini_gen", source=mini_source)
-    assert len(ctx.genes) == len(ctx.mean_delta) and ctx.spec.name == "mini_gen"
+    ctx = load_context("k562", source=mini_source)
+    assert len(ctx.genes) == len(ctx.mean_delta) and ctx.spec.name == "k562"
 
 def test_baseline_is_clipped_at_zero(mini_source):
-    ctx = load_context("mini_gen", source=mini_source)
+    ctx = load_context("k562", source=mini_source)
     assert (ctx.baseline(ctx.control(0)) >= 0).all()
 
 def test_baseline_rejects_a_profile_from_another_dataset(mini_source):
-    a, b = load_context("mini_gen", source=mini_source), load_context("mini_sm", source=mini_source)
+    a, b = load_context("k562", source=mini_source), load_context("tahoe", source=mini_source)
     with pytest.raises(ContextMismatchError):
         a.baseline(b.control(0))
 
 def test_control_returns_a_bundled_origin_profile(mini_source):
-    assert load_context("mini_gen", source=mini_source).control(0).origin == "bundled_control"
+    assert load_context("k562", source=mini_source).control(0).origin == "bundled_control"
 
 def test_missing_mean_delta_entries_are_zero_and_recorded(mini_source_sparse_delta):
-    ctx = load_context("mini_gen", source=mini_source_sparse_delta)
+    ctx = load_context("k562", source=mini_source_sparse_delta)
     assert 0.99 <= ctx.mean_delta_coverage < 1.0
 
 def test_coverage_below_floor_raises(mini_source_very_sparse_delta):
     with pytest.raises(AssetSchemaError, match="coverage"):
-        load_context("mini_gen", source=mini_source_very_sparse_delta)
+        load_context("k562", source=mini_source_very_sparse_delta)
 
 def test_decoder_absent_from_controls_raises(mini_source_missing_controls_key):
-    with pytest.raises(AssetSchemaError, match="mini_gen"):
-        load_context("mini_gen", source=mini_source_missing_controls_key)
+    with pytest.raises(AssetSchemaError, match="k562"):
+        load_context("k562", source=mini_source_missing_controls_key)
 ```
 
 - [ ] **Step 2: Run to verify they fail**
@@ -1141,24 +1164,24 @@ git commit -m "feat: runner protocol and FakeRunner"
 ```python
 def test_predict_end_to_end_with_a_fake_runner(mini_source):
     cg = CellGemma(FakeRunner([RawGeneration("+MYC", "stop", 1, 1)]), source=mini_source)
-    assert cg.predict(GeneKnockdown("MYC"), decoder="mini_gen").provenance.decoder == "mini_gen"
+    assert cg.predict(GeneKnockdown("MYC"), decoder="k562").provenance.decoder == "k562"
 
 def test_context_is_cached_per_instance(mini_source):
     cg = CellGemma(FakeRunner([]), source=mini_source)
-    assert cg.context("mini_gen") is cg.context("mini_gen")
+    assert cg.context("k562") is cg.context("k562")
 
 def test_predict_many_validates_every_request_before_generating(mini_source):
     runner = FakeRunner(lambda p: RawGeneration("+MYC", "stop", 1, 1))
     cg = CellGemma(runner, source=mini_source)
-    good = PredictionRequest(GeneKnockdown("MYC"), "mini_gen")
-    bad = PredictionRequest(GeneKnockdown("ZZZ1"), "mini_gen")
+    good = PredictionRequest(GeneKnockdown("MYC"), "k562")
+    bad = PredictionRequest(GeneKnockdown("ZZZ1"), "k562")
     with pytest.raises(MissingKGSentenceError):
         cg.predict_many([good] * 900 + [bad])
     assert runner.calls == []
 
 def test_predict_many_preserves_input_order(mini_source):
     cg = CellGemma(FakeRunner([RawGeneration(f"+{g}", "stop", 1, 1) for g in ("MYC", "TP53")]), source=mini_source)
-    out = cg.predict_many([PredictionRequest(GeneKnockdown(g), "mini_gen", tag=g) for g in ("MYC", "TP53")])
+    out = cg.predict_many([PredictionRequest(GeneKnockdown(g), "k562", tag=g) for g in ("MYC", "TP53")])
     assert [p.prompt.perturbation.gene for p in out] == ["MYC", "TP53"]
 
 def test_predict_many_with_no_requests_returns_empty_and_never_calls_the_runner(mini_source):   # Review Focus 4
@@ -1168,12 +1191,12 @@ def test_predict_many_with_no_requests_returns_empty_and_never_calls_the_runner(
 
 def test_on_error_return_yields_failures_not_exceptions(mini_source):                            # Review Focus 4
     cg = CellGemma(FakeRunner([]), source=mini_source)
-    out = cg.predict_many([PredictionRequest(GeneKnockdown("ZZZ1"), "mini_gen")], on_error="return")
+    out = cg.predict_many([PredictionRequest(GeneKnockdown("ZZZ1"), "k562")], on_error="return")
     assert isinstance(out[0], PredictionFailure) and isinstance(out[0].error, MissingKGSentenceError)
 
 def test_provenance_records_runner_revision_and_validation_state(mini_source):
     cg = CellGemma(FakeRunner([RawGeneration("+MYC", "stop", 1, 1)]), source=mini_source)
-    prov = cg.predict(GeneKnockdown("MYC"), decoder="mini_gen").provenance
+    prov = cg.predict(GeneKnockdown("MYC"), decoder="k562").provenance
     assert prov.runner and prov.revision == mini_source.revision and prov.prompt_validated is True
 ```
 
