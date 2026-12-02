@@ -1,11 +1,14 @@
 import json
+import multiprocessing
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+import cache_workers
 from cellgemma_kit.assets.cache import SCHEMA, build_once, cache_dir, record_manifest
 from cellgemma_kit.assets.local import LocalDirSource
 
@@ -108,27 +111,72 @@ def test_build_once_runs_the_builder_exactly_once_under_concurrency(tmp_path: Pa
 
 
 def test_waiters_block_until_a_slow_build_finishes(tmp_path: Path) -> None:
-    """A waiter must never see the target before the builder is done (no half-built cache)."""
+    """The waiter is provably queued on the lock while the builder is still working."""
     started = threading.Event()
-    release = threading.Event()
+    waiting = threading.Event()
+    returned = threading.Event()
     seen_by_waiter: list[bool] = []
 
     def slow(d: Path) -> None:
         started.set()
-        assert release.wait(timeout=10)
+        assert waiting.wait(timeout=10)
+        time.sleep(0.3)  # ample time for a non-blocking waiter to come back
+        assert not returned.is_set(), "waiter returned while the build was still running"
         (d / "x").write_text("ok")
 
     def waiter() -> None:
         started.wait(timeout=10)
-        release.set()
+        waiting.set()
         out = build_once(tmp_path / "t", lambda _d: pytest.fail("waiter must not build"))
         seen_by_waiter.append((out / "x").exists())
+        returned.set()
 
     t = threading.Thread(target=waiter)
     t.start()
     build_once(tmp_path / "t", slow)
     t.join(timeout=10)
     assert seen_by_waiter == [True]
+
+
+def test_sixteen_processes_produce_one_build(tmp_path: Path) -> None:
+    """A file lock, not an in-process one: separate interpreters must still serialise."""
+    ctx = multiprocessing.get_context("spawn")
+    with ctx.Pool(16) as pool:
+        pool.map(cache_workers.build_slowly, [str(tmp_path)] * 16)
+    assert (tmp_path / "t" / "x").read_text() == "ok"
+    assert (tmp_path / "calls").read_text().splitlines() == ["1"]
+
+
+def test_existing_target_is_returned_without_touching_the_filesystem(tmp_path: Path) -> None:
+    (tmp_path / "t").mkdir()
+    tmp_path.chmod(0o555)  # read-only parent, like a baked container image
+    try:
+        assert build_once(tmp_path / "t", _write_x) == tmp_path / "t"
+        assert not list(tmp_path.glob("*.lock"))
+    finally:
+        tmp_path.chmod(0o755)
+
+
+def test_temp_debris_from_any_pid_is_swept(tmp_path: Path) -> None:
+    stale = tmp_path / "t.tmp-999999"
+    stale.mkdir()
+    (stale / "junk").write_text("30 MB left by a crash")
+    build_once(tmp_path / "t", _write_x)
+    assert not stale.exists()
+
+
+def test_very_long_paths_still_make_a_legal_component(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CELLGEMMA_KIT_CACHE", str(tmp_path / "kit"))
+    deep = tmp_path.joinpath(*(["d" * 40] * 8))
+    deep.mkdir(parents=True)
+    a = cache_dir(LocalDirSource(deep, revision="r"))
+    assert all(len(part.encode()) <= 255 for part in a.parts)
+    a.mkdir(parents=True)  # the filesystem accepts it
+    other = tmp_path.joinpath(*(["e" * 40] * 8))
+    other.mkdir(parents=True)
+    assert cache_dir(LocalDirSource(other, revision="r")) != a
 
 
 def test_failed_build_leaves_no_partial_cache(tmp_path: Path) -> None:

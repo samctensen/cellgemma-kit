@@ -19,15 +19,17 @@ SCHEMA = 1
 _SAFE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNSAFE_RUN = re.compile(r"[^A-Za-z0-9._-]+")
 _DIGEST_CHARS = 8
+_MAX_READABLE = 100  # a path component is limited to 255 bytes; the digest keeps it unique
 
 
 def _slug(raw: str) -> str:
     """One path component that cannot escape its parent and does not collide with another input."""
-    if _SAFE_PART.fullmatch(raw) and ".." not in raw:
+    if _SAFE_PART.fullmatch(raw) and ".." not in raw and len(raw) <= _MAX_READABLE:
         return raw
-    cleaned = _UNSAFE_RUN.sub("--", raw).strip("-.") or "x"
+    cleaned = _UNSAFE_RUN.sub("--", raw).replace("..", ".")
+    cleaned = cleaned[-_MAX_READABLE:].strip("-.") or "x"  # the tail is the distinctive part
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_DIGEST_CHARS]
-    return f"{cleaned.replace('..', '.')}-{digest}"
+    return f"{cleaned}-{digest}"
 
 
 def _cache_root() -> Path:
@@ -62,12 +64,15 @@ def build_once(
     sees a half-built ``target``. If ``build`` raises, the temporary path is removed, nothing
     is left at ``target``, and the exception propagates.
     """
+    if target.exists():  # no lock traffic, and works on a read-only prebuilt cache
+        return target
     target.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(target.with_name(f"{target.name}.lock")):
         if target.exists():
             return target
         tmp = target.with_name(f"{target.name}.tmp-{os.getpid()}")
-        _remove(tmp)  # debris from a crashed earlier process that had our pid
+        for debris in target.parent.glob(f"{target.name}.tmp-*"):
+            _remove(debris)  # a crashed builder's leftovers; we hold the lock, so none is live
         try:
             if directory:
                 tmp.mkdir()
