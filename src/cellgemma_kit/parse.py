@@ -4,14 +4,21 @@ The decoder does not only read which genes were called. For every called gene it
 gene's rank in its direction and the *lengths* of the whole up and down lists
 (``[is_up, rank, len(up), len(down)]``), so those three numbers are inputs, not bookkeeping.
 The model card's own parser drops unknown genes first and enumerates after, never
-deduplicates, and counts every repeat. This module reproduces those numbers exactly and
-differs from the card in one place only: when a gene appears more than once, the card's
-``residual_vec[idxs] = deltas`` lets the last row win by accident of fancy indexing, and the
-kit keeps the first occurrence.
+deduplicates, and counts every repeat. This module reproduces those numbers exactly
+(``RankedResponse.decoder_features`` hands them out so no caller picks a count itself), and
+differs from the card in what it *keeps*, not in what it counts:
+
+- A gene that appears more than once keeps its first occurrence, with its first rank. The
+  card's ``residual_vec[idxs] = deltas`` lets the last row win by accident of fancy indexing.
+- A gene emitted with both signs keeps the first emission. The card builds its rows up then
+  down, so the down call wins whichever came first.
+- Repeats and conflicting tokens still take a rank and still count toward ``len(up)`` and
+  ``len(down)``, exactly as in the card; they are reported, not removed from the features.
 """
 
 import warnings
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Final, Literal, get_args
 
 from cellgemma_kit.errors import (
@@ -77,6 +84,21 @@ class RankedResponse:
     calls: tuple[GeneCall, ...]
     report: ParseReport
 
+    def __post_init__(self) -> None:
+        """Refuse accidentally inconsistent values; ``parse_response`` never builds one."""
+        report = self.report
+        if report.n_calls != len(self.calls):
+            message = f"report.n_calls is {report.n_calls} but there are {len(self.calls)} calls"
+            raise ValueError(message)
+        for direction, total in ((1, report.decoder_n_up), (-1, report.decoder_n_down)):
+            ranks = [c.rank for c in self.calls if c.direction == direction]
+            if any(b <= a for a, b in pairwise(ranks)):
+                message = f"ranks must be unique and increasing within a direction: {ranks}"
+                raise ValueError(message)
+            if ranks and (ranks[0] < 0 or ranks[-1] >= total):
+                message = f"ranks {ranks} do not fit a list of {total} for direction {direction}"
+                raise ValueError(message)
+
     @property
     def up(self) -> tuple[GeneCall, ...]:
         return tuple(c for c in self.calls if c.direction == 1)
@@ -85,15 +107,32 @@ class RankedResponse:
     def down(self) -> tuple[GeneCall, ...]:
         return tuple(c for c in self.calls if c.direction == -1)
 
+    def decoder_features(self) -> tuple[tuple[float, float, float, float], ...]:
+        """``(is_up, rank, n_up, n_down)`` per kept call, up rows then down rows (the card's order).
+
+        The counts are the card's ``len(up)`` and ``len(down)``, which include repeated tokens;
+        ``len(self.up)`` is not them. Append ``TASK_MEAN_GLOBAL_RESIDUAL`` for the 12-wide row.
+        """
+        n_up = float(self.report.decoder_n_up)
+        n_down = float(self.report.decoder_n_down)
+        return tuple(
+            (1.0 if c.direction == 1 else 0.0, float(c.rank), n_up, n_down)
+            for group in (self.up, self.down)
+            for c in group
+        )
+
 
 def parse_response(
     text: str,
     genes: GeneIndex,
     *,
-    finish_reason: FinishReason = "stop",
+    finish_reason: FinishReason,
     strict: bool = True,
 ) -> RankedResponse:
     """Parse ``+GENE`` / ``-GENE`` tokens; raise on truncation or a mostly-unusable output.
+
+    ``finish_reason`` has no default: a cut-off list decodes every value wrongly, and a caller
+    that forgets to forward the runner's value would silently turn that guard off.
 
     With ``strict=False`` each raise becomes a ``CellGemmaKitWarning`` and the response is
     returned with its full report.
