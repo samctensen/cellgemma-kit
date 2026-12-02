@@ -87,6 +87,12 @@ class MissingKGSentenceError(ValidationError):
 class PerturbationFormatError(ValidationError):
     """A perturbation field is malformed (empty, newline, bad characters, unknown unit)."""
 
+    def __init__(self, value: object, *, field: str, reason: str) -> None:
+        self.field = field
+        self.value = value
+        self.reason = reason
+        super().__init__(f"Perturbation field {field!r} = {value!r}: {reason}")
+
 
 class ProfileError(ValidationError):
     """A cell profile is invalid (NaN, negative, raw counts, too sparse)."""
