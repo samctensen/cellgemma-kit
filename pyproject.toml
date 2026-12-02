@@ -16,10 +16,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-http = ["httpx"]
+http = ["httpx2"]
 torch = ["torch", "transformers", "accelerate"]
 anndata = ["anndata"]
-all = ["httpx", "torch", "transformers", "accelerate", "anndata"]
+all = ["httpx2", "torch", "transformers", "accelerate", "anndata"]
 
 [dependency-groups]
 dev = [
