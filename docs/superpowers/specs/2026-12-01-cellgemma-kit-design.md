@@ -783,11 +783,48 @@ worth doing but is now mostly about the JSON files, not the card.
 | 14 | Do all 13 decoder configs share `input_dim: 12`? | Only `k562` read (`{"input_dim": 12, "hidden_dims": [32,32,32]}`). The 12 = 4 + 8 one-hot decomposition makes a shared value very likely. | ❌ Needs the files — spike item |
 | 15 | Dataset genes absent from `mean_delta_global.json` | **Corrected:** the card does `mean_deltas[g] for g in genes`, a direct index — so it raises `KeyError`. Assuming zero is a *third* deliberate deviation, not a gap-fill. | ⚠️ Card behaviour known; our deviation needs Sam's sign-off (see open question 5) |
 | 16 | Control cell count per dataset; stored already normalised | Card consumes `cell["expression"]` as-is | ⚠️ Usage confirmed; counts need the file |
-| 17 | Per-dataset normalisation recipe (scale factor) | Card gives the general recipe — pseudobulk, protein-coding subset, library-size normalise, log1p — but **no scale factor** | ❌ Confirmed not published; feeds open question 2 |
+| 17 | Per-dataset normalisation recipe (scale factor) | **Partly answered in Task 8 — measured, not published.** Each dataset is normalised to a *fixed, dataset-specific* library size, not to CP10k or CPM. See below. | ⚠️ Measured for the two decoders with controls; unknowable for the other eleven |
 | 18 | Concentration units seen in training | Only `uM` demonstrated | ❌ Unchanged |
 | 19 | vLLM/SGLang support; `add_special_tokens` and tokenize-endpoint behaviour | Assumed for vLLM | ❌ Needs GPU — the one item that could force a redesign |
 | 20 | `hf_hub_download` offline behaviour at a full-SHA revision | Long-standing behaviour | ❌ Cheap to confirm in the integration test |
 | 21 | MPS viability | No claim made | ❌ Unchanged |
+
+### Row 17 in detail — the normalisation scale, measured during Task 8
+
+Summing `expm1` over every bundled control cell gives an exactly constant library size
+per dataset, with zero variance across all 100 cells:
+
+| Dataset | Library size | Max `log1p` value |
+|---|---|---|
+| `k562` | **12,142** | 6.66 |
+| `tahoe` | **1,543** | 3.34 |
+
+So each dataset was library-size normalised to a **fixed, dataset-specific target** — not
+CP10k (9.21 max) and not CPM (13.82 max). The values are not round numbers, which is what
+`scanpy.pp.normalize_total(target_sum=None)` produces: it normalises to the *median*
+library size of the source data. That is almost certainly the recipe.
+
+**Why this matters, and where it does not.** Scale is irrelevant to stage 1 and decisive
+for stage 2:
+
+- The prompt's `Source:` and `Mean Global prediction:` lines are **ranked gene lists**, and
+  ranking is invariant under any monotonic rescaling. A profile normalised to the wrong
+  target still produces a byte-identical prompt.
+- `ExpressionDecoder` takes the baseline expression value as a **numeric feature**. A
+  mis-scaled profile therefore yields wrong decoded expression and LFC while the prompt
+  that produced it was perfectly correct — a silent error of exactly the kind this
+  library exists to prevent, and one no prompt-level test can catch.
+
+**Consequences for later tasks:**
+
+- **Task 13 / 18:** `profile_from_anndata(counts=True)` must normalise to the *decoder's*
+  target, not a convention of its own. For `k562` and `tahoe` that target is discoverable
+  at runtime — sum `expm1` over any bundled control. For the other eleven decoders it is
+  not discoverable at all, and those are precisely the decoders that *require* a
+  user-supplied profile. Document the limitation rather than guessing a number.
+- **Task 8:** this confirms the raw-count ceiling. The largest real value is 6.66, so a
+  ceiling of 15 has roughly an order of magnitude of headroom while still rejecting
+  unlogged CP10k data.
 
 Also noted from the raw card, not previously flagged: the YAML frontmatter declares `base_model: google/gemma-4-E4B-it`
 (the instruction-tuned checkpoint) while the body prose links the base `gemma-4-E4B`. Nothing in this design depends on
