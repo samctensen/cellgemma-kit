@@ -301,7 +301,6 @@ def build_prompt(
     ctx: DecoderContext,
     *,
     kg: KGLookup | None = None,
-    strict: bool = True,  # noqa: ARG001
 ) -> Prompt:
     """Assemble the prompt for ``cell`` under ``perturbation`` for ``ctx``'s decoder.
 
@@ -310,9 +309,10 @@ def build_prompt(
     refused before the knowledge graph is touched, so a mismatch never pays for the download.
     ``kg=None`` opens the default store, and only if the perturbation needs a sentence.
 
-    ``strict`` is accepted so callers pass one flag through the pipeline, but nothing here is
-    safe to relax: every refusal (misaligned cell, wrong modality or direction, missing KG
-    sentence) guards against a prompt the model would answer confidently and wrongly.
+    There is deliberately no ``strict`` switch: nothing here is safe to relax. Every refusal
+    (misaligned cell, wrong modality or direction, missing KG sentence) guards against a prompt
+    the model would answer confidently and wrongly, and a parameter that accepted
+    ``strict=False`` and ignored it would let a caller believe otherwise.
     """
     baseline = ctx.baseline(cell)  # raises ContextMismatchError on a misaligned cell
     _check_decoder_fit(perturbation, ctx)

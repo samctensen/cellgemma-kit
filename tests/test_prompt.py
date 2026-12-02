@@ -415,16 +415,21 @@ def test_a_refused_perturbation_never_touches_the_kg(
         build_prompt(mini_ctx.control(0), perturbations[case], mini_ctx)
 
 
-def test_strict_false_relaxes_none_of_the_refusals(
+def test_build_prompt_has_no_strict_switch_to_ignore(mini_ctx: DecoderContext) -> None:
+    with pytest.raises(TypeError, match="strict"):
+        build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx, strict=False)  # type: ignore[call-arg]  # pyright: ignore[reportCallIssue]
+
+
+def test_the_refusals_hold_without_any_relaxed_mode(
     mini_ctx: DecoderContext, mini_ctx_norman: DecoderContext
 ) -> None:
     cell = mini_ctx.control(0)
     with pytest.raises(DecoderModalityError):
-        build_prompt(cell, _drug(), mini_ctx, strict=False)
+        build_prompt(cell, _drug(), mini_ctx)
     with pytest.raises(DecoderModalityError):
-        build_prompt(cell, GeneKnockdown("MYC"), mini_ctx_norman, strict=False)
+        build_prompt(cell, GeneKnockdown("MYC"), mini_ctx_norman)
     with pytest.raises(MissingKGSentenceError):
-        build_prompt(cell, GeneKnockdown("ZZZ1"), mini_ctx, strict=False)
+        build_prompt(cell, GeneKnockdown("ZZZ1"), mini_ctx)
 
 
 def test_a_cell_from_another_gene_list_is_refused_before_anything_else(

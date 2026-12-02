@@ -52,9 +52,9 @@ class _SharedKG:
 class CellGemma:
     """Prompt, generate, parse and decode, with every check the kit has in between.
 
-    ``strict`` is forwarded to prompt building and response parsing; see those for what it
-    relaxes. The runner must satisfy the ``Runner`` protocol; one that also reports a
-    ``validated`` attribute may narrow ``Provenance.prompt_validated`` to ``False``.
+    ``strict`` is forwarded to response parsing only (see ``parse_response`` for what it
+    relaxes); prompt building has no relaxed mode. The runner must satisfy the ``Runner``
+    protocol; one that also reports a ``validated`` attribute may narrow ``Provenance.prompt_validated`` to ``False``.
     """
 
     def __init__(
@@ -168,4 +168,4 @@ class CellGemma:
                     request.decoder, index=request.control_index, n_controls=ctx.n_controls
                 )
             cell = ctx.control(request.control_index)
-        return build_prompt(cell, request.perturbation, ctx, kg=self._kg, strict=self._strict)
+        return build_prompt(cell, request.perturbation, ctx, kg=self._kg)
