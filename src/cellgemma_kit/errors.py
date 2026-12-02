@@ -39,6 +39,12 @@ class NoBundledControlsError(AssetError):
 class UnknownDecoderError(CellGemmaKitError):
     """The decoder name is not in the registry."""
 
+    def __init__(self, name: str, *, suggestions: tuple[str, ...] = ()) -> None:
+        self.name = name
+        self.suggestions = suggestions
+        hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+        super().__init__(f"Unknown decoder {name!r}.{hint}")
+
 
 class UnknownGeneError(CellGemmaKitError):
     """A gene symbol is not in the gene index."""
