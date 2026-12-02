@@ -143,7 +143,9 @@ def _weights(decoder: str) -> dict[str, np.ndarray]:
             f"{prefix}.weight": f32(size),
         }
 
-    state = {**bn("bn0", width), **bn("mlp.0", width)}
+    mlp0 = bn("mlp.0", width)
+    # ``bn0`` is the same module registered a second time: identical tensors, as in the real repo
+    state = {**{k.replace("mlp.0.", "bn0.", 1): v for k, v in mlp0.items()}, **mlp0}
     sizes = (width, *_HIDDEN, 1)
     for layer, (n_in, n_out) in zip((1, 3, 5, 7), pairwise(sizes), strict=True):
         state[f"mlp.{layer}.weight"] = f32(n_out, n_in)

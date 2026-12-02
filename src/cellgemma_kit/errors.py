@@ -60,12 +60,46 @@ class StaleCacheError(AssetError):
 class NoBundledControlsError(AssetError):
     """A bundled control cell was requested from a dataset that ships none."""
 
-    def __init__(self, dataset: str, *, available: tuple[str, ...]) -> None:
+    def __init__(self, dataset: str, *, available: tuple[str, ...], instead: str = "") -> None:
         self.dataset = dataset
         self.available = available
+        self.instead = instead
         super().__init__(
             f"No bundled control cells for {dataset!r}; "
-            f"datasets that ship controls: {', '.join(available) or 'none'}"
+            f"datasets that ship controls: {', '.join(available) or 'none'}."
+            + (f" {instead}" if instead else "")
+        )
+
+
+class GeneOrderMismatchError(AssetSchemaError):
+    """A decoder's two independent gene lists disagree, so its control cells would be misaligned.
+
+    ``position`` is the first index at which they differ, or ``None`` when one list is a
+    prefix of the other (the lengths then differ).
+    """
+
+    def __init__(
+        self,
+        decoder: str,
+        *,
+        mean_delta: tuple[str, ...],
+        controls: tuple[str, ...],
+        position: int | None,
+    ) -> None:
+        self.decoder = decoder
+        self.mean_delta = mean_delta
+        self.controls = controls
+        self.position = position
+        where = (
+            f"first differing at position {position}: {mean_delta[position]!r} in "
+            f"mean_delta_global.json against {controls[position]!r} in controls_sample.json"
+            if position is not None
+            else "one is a prefix of the other"
+        )
+        super().__init__(
+            f"Decoder {decoder!r}: mean_delta_global.json lists {len(mean_delta)} genes and "
+            f"controls_sample.json lists {len(controls)}, in a different order ({where}). "
+            f"Control cells are aligned to the second, so using them would shift every value."
         )
 
 
@@ -271,6 +305,15 @@ class ContextOverflowError(ValidationError):
 
 class ContextMismatchError(CellGemmaKitError):
     """A profile and decoder context do not describe the same gene set."""
+
+    def __init__(self, decoder: str, *, expected: str, actual: str) -> None:
+        self.decoder = decoder
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            f"Profile gene fingerprint {actual} does not match decoder {decoder!r} "
+            f"({expected}): it was built for a different gene list"
+        )
 
 
 class RunnerError(CellGemmaKitError):
