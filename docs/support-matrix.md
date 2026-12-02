@@ -18,6 +18,7 @@ Tests ran on arm64 only.
 | Output parsing, decoding, validation, error paths | offline suite on a synthetic mini repo | offline |
 | AnnData adapter | the real `anndata` (0.13.4), dense and sparse input, `.h5ad` round trip | offline |
 | `import cellgemma_kit` pulls in no torch, transformers, httpx2 or anndata | subprocess check | offline |
+| The real tokenizer satisfies the local runner's start-up check | `tests/test_transformers_tokenizer_network.py` runs the production `_prove_tokenizer` against the pinned tokenizer | network tier **and** the `[torch]` extra; it skips visibly where `transformers` is absent |
 
 ## Not established, by runner
 
@@ -36,31 +37,48 @@ Its tests use a mock transport. Open, all **GPU**:
 
 ### Local path (`TransformersRunner`): never run against real weights
 
-Its tests use a stand-in for `torch` and `transformers` that the runner's author wrote, so every
-behaviour below is a belief encoded in that stand-in, not an observation. Open, all **GPU**:
+Its offline tests use a stand-in for `torch` and `transformers` that the runner's author wrote,
+so a behaviour marked **open** below is a belief encoded in that stand-in, not an observation.
+
+On 2026-12-02 the tokenizer half was closed against the real thing: `transformers` 5.25.1,
+`torch` 2.15.0, the pinned revision's own tokenizer, on arm64. Those items are marked **closed**
+and are now held by `tests/test_transformers_tokenizer_network.py` rather than by this note —
+the mutations `CANARY_TOKENS 4 -> 5` and `padding_side left -> right` each fail it. No weights
+were loaded, so everything that needs them is still open.
 
 1. `from_pretrained` accepts `dtype=`, `revision=` and `device_map=` on both Auto classes (older
-   `transformers` releases spelled the first `torch_dtype=`).
+   `transformers` releases spelled the first `torch_dtype=`). **closed**. Verified: `revision=` is
+   an explicit parameter; `dtype=`, `device_map=` and `torch_dtype=` are accepted through
+   `**kwargs` on `AutoModelForCausalLM.from_pretrained`.
 2. The real tokenizer call returns what the runner reads from it (`BatchEncoding`, `.to(device)`,
-   `["input_ids"]`, and a plain `str` giving a list of ids).
+   `["input_ids"]`, and a plain `str` giving a list of ids). **closed, except the device move**.
+   Verified: a real call returns a `BatchEncoding` carrying `input_ids` and `attention_mask`, a
+   plain `str` gives `list[int]`, and `.to` exists. That `.to(device)` moves tensors to a real
+   accelerator is still unobserved.
 3. `model.generate` accepts exactly the keyword arguments passed; a list `eos_token_id` stops on
-   either id; finished rows are padded with the pad id.
+   either id; finished rows are padded with the pad id. **open — needs weights**.
 4. Whether real `transformers` and vLLM honour the explicit `top_k=64`, `top_p=0.95`. The values
    themselves are the checkpoint's published ones and are sent on both paths; that the two paths
-   then sample alike is unestablished.
-5. How `convert_tokens_to_ids` behaves for an unknown token, per tokenizer class.
-6. Setting `tokenizer.padding_side = "left"` after loading is honoured.
+   then sample alike is unestablished. **open — needs weights**.
+5. How `convert_tokens_to_ids` behaves for an unknown token, per tokenizer class. **closed**.
+   Verified: an unknown token returns the unk id (3), which the runner handles.
+6. Setting `tokenizer.padding_side = "left"` after loading is honoured. **closed**. Verified: the
+   assignment is honoured and left padding is actually applied.
 7. `set_seed`'s signature and its process-wide effect; `torch.inference_mode` as a context
-   manager; real tensor `.tolist()` and `.shape` behaviour.
-8. bfloat16, memory and Apple-silicon (MPS) behaviour: no special-casing exists.
+   manager; real tensor `.tolist()` and `.shape` behaviour. **open — needs weights**.
+8. bfloat16, memory and Apple-silicon (MPS) behaviour: no special-casing exists. **open — needs
+   weights**.
 9. With `device_map="auto"` and `accelerate` missing, real `transformers` raises an `ImportError`
    the kit turns into `MissingExtraError`. The conversion is tested; what real `transformers`
-   raises is a belief.
+   raises is a belief. **open — needs an environment without `accelerate`**, not weights.
 10. The pinned checkpoint's tokenizer really yields four canary tokens and a single BOS. The
     measurements exist at the pinned revision; that they still hold when the runner loads is
-    what its start-up check will show on the first real run.
+    what its start-up check will show on the first real run. **closed**. Verified at load time,
+   which is what the start-up check does: the canary is exactly 4 tokens (`['+', 'TP53', '▁-',
+   'MYC']`), BOS is single and first, `<turn|>` is one token; eos=1, turn=106, pad=0.
 11. Splatting a real `BatchEncoding` into `generate` yields only keyword arguments `generate`
-    accepts. A tokenizer that also emitted `token_type_ids` would break it.
+    accepts. A tokenizer that also emitted `token_type_ids` would break it. **closed**. Verified: a
+   real batch carries exactly `input_ids` and `attention_mask` — no `token_type_ids`.
 
 
 ## Measured by hand, not by a test
