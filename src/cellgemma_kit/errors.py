@@ -408,8 +408,53 @@ class OutputError(CellGemmaKitError):
 
 
 class TruncatedOutputError(OutputError):
-    """Generation stopped before the model finished."""
+    """Generation stopped before the model finished.
+
+    The decoder reads ``len(up)`` and ``len(down)`` as inputs for every gene it decodes, so a
+    cut-off list gets a wrong value for every gene, not only the missing tail.
+    """
+
+    def __init__(self, *, n_tokens: int, n_calls: int) -> None:
+        self.n_tokens = n_tokens
+        self.n_calls = n_calls
+        super().__init__(
+            f"Generation hit the length limit after {n_tokens} token(s), {n_calls} of them usable "
+            f"gene calls. The ranked list was cut off, and the decoder takes the list's length as "
+            f"an input, so every decoded value would be wrong, not only the missing ones. "
+            f"Raise the token limit and generate again."
+        )
 
 
 class SuspiciousOutputError(OutputError):
-    """Output is empty, or the kept fraction is below threshold."""
+    """Output is empty, or the kept fraction is below ``threshold``."""
+
+    def __init__(self, *, n_tokens: int, n_calls: int, threshold: float) -> None:
+        self.n_tokens = n_tokens
+        self.n_calls = n_calls
+        self.kept_fraction = n_calls / n_tokens if n_tokens else 0.0
+        self.threshold = threshold
+        if not n_tokens:
+            message = "The model output is empty, so there is no ranked gene list to decode"
+        else:
+            message = (
+                f"Only {n_calls} of {n_tokens} output token(s) were kept as gene calls "
+                f"({self.kept_fraction:.0%}; the minimum is {threshold:.0%}). The model is "
+                f"emitting genes outside this dataset or no genes at all, which usually means "
+                f"the wrong decoder or a broken prompt"
+            )
+        super().__init__(message)
+
+
+class InvalidFinishReasonError(CellGemmaKitError):
+    """A finish reason other than the two the kit understands.
+
+    Anything unrecognised read as a clean stop would let a truncated list through unchecked.
+    """
+
+    def __init__(self, value: object, *, accepted: tuple[str, ...]) -> None:
+        self.value = value
+        self.accepted = accepted
+        super().__init__(
+            f"Unrecognised finish reason {value!r}; expected one of {', '.join(accepted)}. "
+            f"Map the runner's value onto one of these rather than guessing which it meant"
+        )
