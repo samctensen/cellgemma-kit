@@ -101,16 +101,23 @@ class RankedResponse:
 
     @property
     def up(self) -> tuple[GeneCall, ...]:
+        """Up calls, for inspection. Its length is NOT the decoder's ``n_up``: repeats and
+        sign-conflicted tokens are dropped here but still counted by the decoder. For features
+        use ``decoder_features()`` or ``report.decoder_n_up``."""
         return tuple(c for c in self.calls if c.direction == 1)
 
     @property
     def down(self) -> tuple[GeneCall, ...]:
+        """Down calls, for inspection. Its length is NOT the decoder's ``n_down``: repeats and
+        sign-conflicted tokens are dropped here but still counted by the decoder. For features
+        use ``decoder_features()`` or ``report.decoder_n_down``."""
         return tuple(c for c in self.calls if c.direction == -1)
 
     def decoder_features(self) -> tuple[tuple[float, float, float, float], ...]:
         """``(is_up, rank, n_up, n_down)`` per kept call, up rows then down rows (the card's order).
 
-        The counts are the card's ``len(up)`` and ``len(down)``, which include repeated tokens;
+        The counts are the card's ``len(up)`` and ``len(down)``, which include repeated tokens and
+        sign-conflicted ones (``+MYC -MYC`` gives n_up=1, n_down=1);
         ``len(self.up)`` is not them. Append ``TASK_MEAN_GLOBAL_RESIDUAL`` for the 12-wide row.
         """
         n_up = float(self.report.decoder_n_up)

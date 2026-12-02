@@ -47,10 +47,10 @@ def _total(r: ParseReport) -> int:
     return r.n_calls + len(r.unknown) + len(r.malformed) + len(r.duplicates) + len(r.sign_conflicts)
 
 
-def _quiet(text: str) -> RankedResponse:
+def _quiet(text: str, finish_reason: FinishReason) -> RankedResponse:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", CellGemmaKitWarning)
-        return parse_response(text, SMALL, finish_reason="stop", strict=False)
+        return parse_response(text, SMALL, finish_reason=finish_reason, strict=False)
 
 
 def test_signs_split_and_ranks_are_zero_based_within_direction(small_index: GeneIndex) -> None:
@@ -178,7 +178,7 @@ _soup = st.lists(
 
 @given(_soup)
 def test_every_decoder_feature_matches_the_cards_parser_on_token_soup(text: str) -> None:
-    r = _quiet(text)
+    r = _quiet(text, "stop")
     up, down = _card_parse_genes(text, {g: i for i, g in enumerate(SMALL.symbols)})
     assert (r.report.decoder_n_up, r.report.decoder_n_down) == (len(up), len(down))
     for c in r.calls:
@@ -264,7 +264,7 @@ def test_clean_output_neither_raises_nor_warns(small_index: GeneIndex) -> None:
 
 
 def test_kept_fraction_is_zero_for_empty_input_not_a_division_error() -> None:
-    r = _quiet("")
+    r = _quiet("", "stop")
     assert r.report.kept_fraction == 0.0
     assert r.report.n_tokens == 0
 
@@ -278,12 +278,12 @@ def test_an_unrecognised_finish_reason_is_refused_not_read_as_a_clean_stop(
 
 @given(st.text())
 def test_parsing_never_raises_in_non_strict_mode(text: str) -> None:
-    _quiet(text)
+    _quiet(text, "stop")
 
 
 @given(st.one_of(st.text(), _soup))
 def test_report_counts_sum_to_n_tokens_and_every_token_is_accounted_for(text: str) -> None:
-    rep = _quiet(text).report
+    rep = _quiet(text, "stop").report
     assert _total(rep) == rep.n_tokens == len(text.split())
     assert rep.decoder_n_up + rep.decoder_n_down == (
         rep.n_calls + len(rep.duplicates) + len(rep.sign_conflicts)
@@ -303,7 +303,7 @@ def _card_feature_rows(text: str) -> list[list[float]]:
 
 def test_decoder_features_are_the_cards_rows_where_len_up_and_the_counts_differ() -> None:
     text = "+MYC +MYC +EGFR"
-    r = _quiet(text)
+    r = _quiet(text, "stop")
     assert len(r.up) == 2
     assert r.report.decoder_n_up == 3
     # Rows for the kept calls only; each is the card's row for that gene's first position.
@@ -313,7 +313,7 @@ def test_decoder_features_are_the_cards_rows_where_len_up_and_the_counts_differ(
 
 
 def test_decoder_features_list_up_rows_then_down_rows() -> None:
-    assert _quiet("-TP53 +MYC -BRCA1 +EGFR").decoder_features() == (
+    assert _quiet("-TP53 +MYC -BRCA1 +EGFR", "stop").decoder_features() == (
         (1.0, 0.0, 2.0, 2.0),
         (1.0, 1.0, 2.0, 2.0),
         (0.0, 0.0, 2.0, 2.0),
@@ -322,8 +322,8 @@ def test_decoder_features_list_up_rows_then_down_rows() -> None:
 
 
 @given(_soup)
-def test_decoder_features_equal_the_cards_feature_matrix_on_unique_soup(text: str) -> None:
-    r = _quiet(text)
+def test_decoder_features_equal_the_cards_feature_matrix_on_token_soup(text: str) -> None:
+    r = _quiet(text, "stop")
     card = _card_feature_rows(text)
     by_position = {
         (c.direction, c.rank): list(f)
@@ -383,3 +383,14 @@ def test_an_inconsistent_hand_built_response_is_refused(
 ) -> None:
     with pytest.raises(ValueError, match=r"rank|n_calls"):
         build()
+
+
+def test_decoder_features_are_shorter_than_the_cards_matrix_map_outputs_by_rank() -> None:
+    text = "+MYC +MYC +EGFR -TP53"
+    r = _quiet(text, "stop")
+    card = _card_feature_rows(text)
+    assert len(card) == 4
+    assert len(r.decoder_features()) == 3
+    position = {(c.direction, c.rank): i for i, c in enumerate((*r.up, *r.down))}
+    # EGFR is card row 2 (rank 2 in up) but features row 1; TP53 is card row 3 but features row 2.
+    assert position == {(1, 0): 0, (1, 2): 1, (-1, 0): 2}
