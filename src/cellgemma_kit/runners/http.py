@@ -30,10 +30,12 @@ except ImportError as exc:  # pragma: no cover - exercised in a subprocess
 STOP_TOKEN: Final = "<turn|>"  # noqa: S105 - a model token, not a credential
 BOS_TOKEN: Final = "<bos>"  # noqa: S105
 CANARY: Final = "+TP53 -MYC"
-# The gene-extended vocabulary holds the symbols as a handful of tokens; the stock Gemma
-# vocabulary spends one token per digit and splits the symbols, which lands well above this.
-# UNVERIFIED against a real tokenizer (needs the GPU box): see the task report.
-CANARY_MAX_TOKENS: Final = 6
+# Measured against the real tokenizer.json at DEFAULT_REVISION (6212145e...): the canary is
+# ['+', 'TP53', '▁-', 'MYC'], four tokens. Gene symbols live in the extended range (TP53 is id
+# 278352, MYC 277135; vocab 282240 against stock Gemma's 262144) while '+' and '▁-' are stock
+# tokens, so a stock vocabulary splits each symbol into two or more pieces and lands at six or
+# more. Exact equality, not a ceiling. Re-measure whenever DEFAULT_REVISION moves.
+CANARY_TOKENS: Final = 4
 
 _CONNECTION_ERRORS: Final = (
     httpx2.ConnectError,
@@ -83,7 +85,7 @@ class OpenAICompatRunner:
 
     1. the wrapper tokenises with exactly one BOS, at position 0;
     2. ``<turn|>`` is a single token;
-    3. the canary ``+TP53 -MYC`` tokenises to a handful of tokens (the gene-extended
+    3. the canary ``+TP53 -MYC`` tokenises to exactly 4 tokens (the gene-extended
        vocabulary is the one loaded);
     4. a one-token completion reports the same prompt length the tokenize endpoint does, so
        neither a chat template nor an extra BOS is added on the generation path.
@@ -210,10 +212,10 @@ class OpenAICompatRunner:
 
     def _check_canary(self, client: "httpx2.Client") -> None:
         ids = self._probe_tokenize(client, CANARY)
-        if len(ids) > CANARY_MAX_TOKENS:
+        if len(ids) != CANARY_TOKENS:
             msg = (
-                f"canary {CANARY!r} took {len(ids)} tokens (expected at most "
-                f"{CANARY_MAX_TOKENS}): the gene-extended vocabulary is not the one loaded"
+                f"canary {CANARY!r} took {len(ids)} tokens (expected exactly "
+                f"{CANARY_TOKENS}): the gene-extended vocabulary is not the one loaded"
             )
             raise RunnerPreflightError(msg)
 

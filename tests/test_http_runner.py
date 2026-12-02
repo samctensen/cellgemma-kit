@@ -32,7 +32,7 @@ class FakeServer:
         self,
         *,
         served_model: str = "m",
-        stock_vocab: bool = False,
+        canary_tokens: int = 4,
         tokenize_status: int = 200,
         bos_alone_pair: bool = False,
         bos_prefix_doubled: bool = False,
@@ -49,7 +49,7 @@ class FakeServer:
         tokenize_body: object = None,
     ) -> None:
         self.served_model = served_model
-        self.stock_vocab = stock_vocab
+        self.canary_tokens = canary_tokens
         self.tokenize_status = tokenize_status
         self.bos_alone_pair = bos_alone_pair
         self.bos_prefix_doubled = bos_prefix_doubled
@@ -114,7 +114,7 @@ class FakeServer:
         out: list[int] = []
         for piece in re.split(f"({re.escape(_CANARY)})", text):
             if piece == _CANARY:
-                out.extend(range(1000, 1010) if self.stock_vocab else range(1000, 1004))
+                out.extend(range(1000, 1000 + self.canary_tokens))
             else:
                 out.extend(ord(c) for c in piece)
         return out
@@ -317,9 +317,10 @@ def test_preflight_fails_when_the_stop_token_is_not_one_token() -> None:
         make(FakeServer(turn_split=True))
 
 
-def test_preflight_fails_when_the_gene_vocabulary_is_not_loaded() -> None:
+@pytest.mark.parametrize("count", [3, 5, 6, 10])
+def test_preflight_fails_when_the_canary_is_not_exactly_four_tokens(count: int) -> None:
     with pytest.raises(RunnerPreflightError, match="gene-extended vocabulary"):
-        make(FakeServer(stock_vocab=True))
+        make(FakeServer(canary_tokens=count))
 
 
 def test_preflight_fails_when_the_generation_path_adds_tokens() -> None:
@@ -341,7 +342,7 @@ def test_preflight_wraps_a_transport_failure() -> None:
 
 
 def test_preflight_disabled_is_allowed_but_marks_prompts_unvalidated() -> None:
-    server = FakeServer(tokenize_status=404, stock_vocab=True, served_model="other")
+    server = FakeServer(tokenize_status=404, canary_tokens=10, served_model="other")
     runner = make(server, preflight=False)
     assert runner.validated is False
     assert server.requests == []
@@ -534,6 +535,25 @@ def test_agenerate_works_inside_a_running_loop(ready: OpenAICompatRunner) -> Non
         return [g.text for g in await ready.agenerate(["<bos>x"], GenerationConfig())]
 
     assert asyncio.run(inside()) == ["echo:<bos>x"]
+
+
+# --- timeout ------------------------------------------------------------------------------
+
+
+def test_timeout_s_reaches_both_the_preflight_and_the_generation_client() -> None:
+    seen: list[tuple[str, dict[str, float]]] = []
+    inner = FakeServer()
+
+    def spy(request: httpx2.Request) -> httpx2.Response:
+        seen.append((request.url.path, request.extensions["timeout"]))
+        return inner(request)
+
+    runner = OpenAICompatRunner(
+        BASE, model="m", timeout_s=12.5, transport=httpx2.MockTransport(spy)
+    )
+    runner.generate(["<bos>x"], GenerationConfig())
+    assert {p for p, _ in seen} >= {"/v1/models", "/v1/completions", "/tokenize"}
+    assert all(t == dict.fromkeys(("connect", "read", "write", "pool"), 12.5) for _, t in seen)
 
 
 # --- construction -------------------------------------------------------------------------
