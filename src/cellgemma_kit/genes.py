@@ -4,13 +4,23 @@ import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from cellgemma_kit.errors import DuplicateGeneError, UnknownGeneError
+from cellgemma_kit.errors import DuplicateGeneError, EmptyGeneSymbolError, UnknownGeneError
 
 _FINGERPRINT_HEX_CHARS = 16
 
 
 def normalize_symbol(symbol: str) -> str:
-    """Strip whitespace and uppercase; no alias, Ensembl or ortholog resolution."""
+    """Strip whitespace and uppercase; no alias, Ensembl or ortholog resolution.
+
+    Raises EmptyGeneSymbolError if nothing is left after stripping.
+    """
+    folded = _fold(symbol)
+    if not folded:
+        raise EmptyGeneSymbolError(symbol)
+    return folded
+
+
+def _fold(symbol: str) -> str:
     return symbol.strip().upper()
 
 
@@ -47,15 +57,15 @@ class GeneIndex:
         return len(self.symbols)
 
     def __contains__(self, symbol: object) -> bool:
-        return isinstance(symbol, str) and normalize_symbol(symbol) in self._positions
+        return isinstance(symbol, str) and _fold(symbol) in self._positions
 
     def get(self, symbol: str) -> int | None:
-        """Position of ``symbol``, or None if absent."""
-        return self._positions.get(normalize_symbol(symbol))
+        """Position of ``symbol``, or None if absent (blank queries are simply absent)."""
+        return self._positions.get(_fold(symbol))
 
     def position(self, symbol: str) -> int:
         """Position of ``symbol``; raises UnknownGeneError if absent."""
         found = self.get(symbol)
         if found is None:
-            raise UnknownGeneError(normalize_symbol(symbol))
+            raise UnknownGeneError(_fold(symbol))
         return found

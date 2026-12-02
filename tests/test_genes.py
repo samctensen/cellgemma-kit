@@ -3,7 +3,7 @@ import hashlib
 
 import pytest
 
-from cellgemma_kit.errors import UnknownGeneError, ValidationError
+from cellgemma_kit.errors import EmptyGeneSymbolError, UnknownGeneError, ValidationError
 from cellgemma_kit.genes import GeneIndex, normalize_symbol
 
 
@@ -80,3 +80,22 @@ def test_large_index_lookup() -> None:
     names = [f"G{i}" for i in range(20_000)]
     idx = GeneIndex.from_symbols(names)
     assert idx.position("g19999") == 19_999
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
+def test_blank_symbols_are_rejected(blank: str) -> None:
+    with pytest.raises(EmptyGeneSymbolError):
+        normalize_symbol(blank)
+    with pytest.raises(ValidationError):
+        GeneIndex.from_symbols(["TP53", blank])
+    with pytest.raises(ValidationError):
+        GeneIndex((blank,))
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
+def test_blank_lookups_are_absent_not_errors(blank: str) -> None:
+    idx = GeneIndex.from_symbols(["TP53"])
+    assert idx.get(blank) is None
+    assert blank not in idx
+    with pytest.raises(UnknownGeneError):
+        idx.position(blank)

@@ -60,6 +60,14 @@ class DuplicateGeneError(ValidationError):
         super().__init__(f"Gene symbol {symbol!r} appears more than once after normalisation")
 
 
+class EmptyGeneSymbolError(ValidationError):
+    """A gene symbol is empty or whitespace-only."""
+
+    def __init__(self, raw: str) -> None:
+        self.raw = raw
+        super().__init__(f"Gene symbol {raw!r} is empty after stripping whitespace")
+
+
 class DecoderModalityError(ValidationError):
     """The decoder does not accept the perturbation's modality."""
 
