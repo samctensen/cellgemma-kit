@@ -160,10 +160,12 @@ class ControlStore:
             raise NoBundledControlsError(dataset, available=self._datasets)
         if dataset in self._verified:
             return
-        directory = self._root / dataset
-        missing = tuple(f for f in _DATASET_FILES if not (directory / f).is_file())
+        missing = tuple(
+            f"{dataset}/{f}" for f in _DATASET_FILES if not (self._root / dataset / f).is_file()
+        )
         if missing:  # built by an older layout whose SCHEMA was not bumped
-            raise StaleCacheError(directory, missing=missing)
+            # The rebuild unit is the whole controls directory, not one dataset's subdirectory.
+            raise StaleCacheError(self._root, missing=missing)
         self._verified.add(dataset)
 
     def genes(self, dataset: str) -> GeneIndex:

@@ -41,8 +41,9 @@ class AssetSchemaError(AssetError):
 class StaleCacheError(AssetError):
     """A derived cache directory lacks files this version of the kit expects.
 
-    It was built by an older layout whose ``SCHEMA`` was not bumped. Deleting ``path`` makes
-    the next open rebuild it.
+    It was built by an older layout whose ``SCHEMA`` was not bumped. ``path`` is the whole
+    artifact the cache builds and replaces as one unit, so deleting it, and only it, makes the
+    next open rebuild; ``missing`` names the absent files relative to it.
     """
 
     def __init__(self, path: Path, *, missing: tuple[str, ...]) -> None:

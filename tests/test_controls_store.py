@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -296,8 +297,8 @@ def test_cached_dataset_missing_a_file_raises_a_typed_stale_cache_error(
     cs = ControlStore.open(mini_source)  # a stale directory still opens
     with pytest.raises(StaleCacheError, match=missing) as exc:
         cs.cell_id("k562", 0)
-    assert exc.value.path == cache_dir(mini_source) / "controls" / "k562"
-    assert exc.value.missing == (missing,)
+    assert exc.value.path == cache_dir(mini_source) / "controls"
+    assert exc.value.missing == (f"k562/{missing}",)
     assert "predates" in str(exc.value)
     assert str(cache_dir(mini_source)) in str(exc.value)
 
@@ -327,3 +328,16 @@ def test_a_stale_dataset_does_not_taint_an_intact_one(mini_source: LocalDirSourc
 
 def test_the_schema_was_bumped_for_the_cell_ids_layout() -> None:
     assert SCHEMA >= 2
+
+
+def test_following_the_stale_cache_remedy_actually_repairs_it(mini_source: LocalDirSource) -> None:
+    ControlStore.open(mini_source)
+    (cache_dir(mini_source) / "controls" / "k562" / "cell_ids.txt").unlink()
+    with pytest.raises(StaleCacheError) as exc:
+        ControlStore.open(mini_source).cell_id("k562", 0)
+
+    shutil.rmtree(exc.value.path)  # exactly what the error says to delete
+
+    repaired = ControlStore.open(mini_source)
+    assert set(repaired.datasets()) == set(MINI_DATASETS)
+    assert repaired.cell_id("k562", 0) == "k562_ctrl_0"
