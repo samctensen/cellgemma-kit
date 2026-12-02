@@ -1,0 +1,61 @@
+"""Ordered gene-symbol index; the identity every expression vector and prompt is aligned to."""
+
+import hashlib
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from cellgemma_kit.errors import DuplicateGeneError, UnknownGeneError
+
+_FINGERPRINT_HEX_CHARS = 16
+
+
+def normalize_symbol(symbol: str) -> str:
+    """Strip whitespace and uppercase; no alias, Ensembl or ortholog resolution."""
+    return symbol.strip().upper()
+
+
+@dataclass(frozen=True)
+class GeneIndex:
+    """Ordered, duplicate-free gene symbols with O(1) lookup and a content fingerprint.
+
+    Symbols are normalised on construction. ``fingerprint`` is a deterministic
+    function of the ordered symbols, so two indexes can be compared in O(1).
+    """
+
+    symbols: tuple[str, ...]
+    fingerprint: str = field(init=False, repr=False, compare=False)
+    _positions: dict[str, int] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        normalized = tuple(normalize_symbol(s) for s in self.symbols)
+        positions: dict[str, int] = {}
+        for i, symbol in enumerate(normalized):
+            if symbol in positions:
+                raise DuplicateGeneError(symbol)
+            positions[symbol] = i
+        digest = hashlib.sha256("\n".join(normalized).encode("utf-8")).hexdigest()
+        object.__setattr__(self, "symbols", normalized)
+        object.__setattr__(self, "_positions", positions)
+        object.__setattr__(self, "fingerprint", digest[:_FINGERPRINT_HEX_CHARS])
+
+    @classmethod
+    def from_symbols(cls, symbols: Iterable[str]) -> "GeneIndex":
+        """Build an index from any iterable of symbols, preserving order."""
+        return cls(tuple(symbols))
+
+    def __len__(self) -> int:
+        return len(self.symbols)
+
+    def __contains__(self, symbol: object) -> bool:
+        return isinstance(symbol, str) and normalize_symbol(symbol) in self._positions
+
+    def get(self, symbol: str) -> int | None:
+        """Position of ``symbol``, or None if absent."""
+        return self._positions.get(normalize_symbol(symbol))
+
+    def position(self, symbol: str) -> int:
+        """Position of ``symbol``; raises UnknownGeneError if absent."""
+        found = self.get(symbol)
+        if found is None:
+            raise UnknownGeneError(normalize_symbol(symbol))
+        return found

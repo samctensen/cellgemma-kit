@@ -43,9 +43,21 @@ class UnknownDecoderError(CellGemmaKitError):
 class UnknownGeneError(CellGemmaKitError):
     """A gene symbol is not in the gene index."""
 
+    def __init__(self, symbol: str) -> None:
+        self.symbol = symbol
+        super().__init__(f"Gene symbol {symbol!r} is not in the gene index")
+
 
 class ValidationError(CellGemmaKitError):
     """A request or profile failed input validation."""
+
+
+class DuplicateGeneError(ValidationError):
+    """Two entries of a gene list normalise to the same symbol."""
+
+    def __init__(self, symbol: str) -> None:
+        self.symbol = symbol
+        super().__init__(f"Gene symbol {symbol!r} appears more than once after normalisation")
 
 
 class DecoderModalityError(ValidationError):
