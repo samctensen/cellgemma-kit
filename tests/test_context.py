@@ -14,8 +14,6 @@ from cellgemma_kit.errors import (
     AssetNotFoundError,
     AssetSchemaError,
     ContextMismatchError,
-    ContextPartsMismatchError,
-    GeneOrderMismatchError,
     NoBundledControlsError,
     UnknownDecoderError,
 )
@@ -138,11 +136,10 @@ def test_baseline_result_is_not_aliased_to_the_context(mini_source: LocalDirSour
 def test_baseline_rejects_a_profile_from_another_dataset(mini_source: LocalDirSource) -> None:
     a, b = load_context("k562", source=mini_source), load_context("sciplex", source=mini_source)
     other = _profile(b, [1.0] * len(b.genes))
-    with pytest.raises(ContextMismatchError) as exc:
+    with pytest.raises(
+        ContextMismatchError, match=rf"{b.genes.fingerprint}.*k562.*{a.genes.fingerprint}"
+    ):
         a.baseline(other)
-    assert exc.value.decoder == "k562"
-    assert exc.value.expected == a.genes.fingerprint
-    assert exc.value.actual == b.genes.fingerprint
 
 
 def test_baseline_rejects_same_genes_in_another_order(mini_source: LocalDirSource) -> None:
@@ -219,14 +216,11 @@ def test_control_raises_on_a_decoder_without_bundled_controls(
 def test_swapped_mean_delta_order_is_refused_on_every_route_to_controls(tmp_path: Path) -> None:
     source = LocalDirSource(corrupt_mini_repo(tmp_path, "mean_delta_gene_order_mismatch"))
     ctx = load_context("k562", source=source)  # loading never opens the 65 MB file
-    with pytest.raises(GeneOrderMismatchError) as exc:
+    with pytest.raises(AssetSchemaError, match=r"k562.*position 0"):
         ctx.control(0)
-    assert exc.value.decoder == "k562"
-    assert exc.value.position == 0
-    assert isinstance(exc.value, AssetSchemaError)
-    with pytest.raises(GeneOrderMismatchError):
+    with pytest.raises(AssetSchemaError, match="different order"):
         ctx.n_controls  # noqa: B018
-    with pytest.raises(GeneOrderMismatchError):  # and the refusal is not cached as success
+    with pytest.raises(AssetSchemaError, match="different order"):  # not cached as success
         ctx.control(1)
 
 
@@ -241,7 +235,7 @@ def test_cross_validation_compares_order_not_just_membership(tmp_path: Path) -> 
     source = LocalDirSource(corrupt_mini_repo(tmp_path, "mean_delta_gene_order_mismatch"))
     ctx = load_context("k562", source=source)
     assert set(ctx.genes.symbols) == set(ControlStore.open(source).genes("k562").symbols)
-    with pytest.raises(GeneOrderMismatchError):
+    with pytest.raises(AssetSchemaError, match="different order"):
         ctx.control(0)
 
 
@@ -253,7 +247,7 @@ def test_cross_validation_runs_on_a_mixed_case_decoder(tmp_path: Path) -> None:
     items[0], items[1] = items[1], items[0]
     path.write_text(json.dumps(dict(items)))
     ctx = load_context("tahoe", source=LocalDirSource(root, revision="t"))
-    with pytest.raises(GeneOrderMismatchError):
+    with pytest.raises(AssetSchemaError, match="different order"):
         ctx.control(0)
 
 
@@ -274,9 +268,8 @@ def test_a_shorter_mean_delta_is_a_valid_context_for_its_own_decoder(tmp_path: P
     path = root / "decoders" / "k562" / "mean_delta_global.json"
     path.write_text(json.dumps(dict(list(json.loads(path.read_text()).items())[:-1])))
     ctx = load_context("k562", source=LocalDirSource(root, revision="t"))
-    with pytest.raises(GeneOrderMismatchError) as exc:
+    with pytest.raises(AssetSchemaError, match="prefix"):
         ctx.control(0)
-    assert exc.value.position is None
 
 
 def test_a_context_cannot_pair_one_datasets_genes_with_anothers_decoder(
@@ -285,7 +278,7 @@ def test_a_context_cannot_pair_one_datasets_genes_with_anothers_decoder(
     k562 = load_context("k562", source=mini_source)
     tahoe = load_context("tahoe", source=mini_source)
     assert k562.genes.symbols == tahoe.genes.symbols  # only provenance differs
-    with pytest.raises(ContextPartsMismatchError, match="tahoe"):
+    with pytest.raises(ContextMismatchError, match="tahoe"):
         DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta, tahoe.decoder)
 
 
@@ -296,9 +289,9 @@ def test_a_context_cannot_pair_one_datasets_decoder_with_anothers_mean_delta(
     tahoe = load_context("tahoe", source=mini_source)
     assert k562.genes.symbols == tahoe.genes.symbols
     assert len(k562.mean_delta) == len(tahoe.mean_delta)  # length cannot tell them apart
-    with pytest.raises(ContextPartsMismatchError, match="mean-delta"):
+    with pytest.raises(ContextMismatchError, match="mean-delta"):
         DecoderContext(k562.spec, mini_source, k562.genes, tahoe.mean_delta, k562.decoder)
-    with pytest.raises(ContextPartsMismatchError, match="mean-delta"):
+    with pytest.raises(ContextMismatchError, match="mean-delta"):
         replace(k562, mean_delta=tahoe.mean_delta)
 
 
@@ -308,14 +301,14 @@ def test_a_decoder_with_no_provenance_is_refused(mini_source: LocalDirSource) ->
         mini_source.path("decoders/k562/config.json"),
         mini_source.path("decoders/k562/model.safetensors"),
     )
-    with pytest.raises(ContextPartsMismatchError):
+    with pytest.raises(ContextMismatchError):
         DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta, anonymous)
 
 
 def test_genes_and_mean_delta_of_different_lengths_are_refused(mini_source: LocalDirSource) -> None:
     k562 = load_context("k562", source=mini_source)
     short = MeanDelta(k562.mean_delta.values[:-1], k562.mean_delta.origin)
-    with pytest.raises(ContextPartsMismatchError):
+    with pytest.raises(ContextMismatchError):
         DecoderContext(k562.spec, mini_source, k562.genes, short, k562.decoder)
 
 

@@ -21,18 +21,13 @@ in the model repository for all 200 bundled control cells), the NumPy decoder (a
 PyTorch decoder, to 1e-5, on the real `k562` weights and three fixed synthetic inputs), output
 parsing, and the AnnData adapter (against the real `anndata`).
 
-**Two things have never been run, and the quickstarts below depend on them.**
+**What has and has not been run against a live model:**
 
-- The **local `transformers` runner has never run against real weights.** Its tests use a
-  hand-written stand-in for `torch` and `transformers`, so they check that the runner calls those
-  libraries the way the runner believes they work, not that they work that way.
-- The **served (HTTP) runner has never run against a real server.** Its tests use a mock
-  transport. Whether a given vLLM, SGLang or llama.cpp build tokenises and generates the way the
-  runner's start-up check expects is unknown until someone tries it.
+- The **local `transformers` runner has run once against real weights** (2026-12-02, M4 Pro 24 GB, bf16 on MPS, `device_map="mps"`, `transformers` 5.25.1 / `torch` 2.15.0): `unknown=0` across 769 gene calls and the truncation guard fired on a tight token budget. Batched generation (`batch_size > 1`), CUDA, and x86 remain unverified; its unit tests still use a hand-written stand-in for `torch`/`transformers`.
+- The **served (HTTP) runner has never run against a real server.** Its tests use a mock transport. Whether a given vLLM, SGLang or llama.cpp build tokenises and generates the way the runner's start-up check expects is unknown until someone tries it.
 
 Everything specific is listed, with what would settle each item, in
-[`docs/support-matrix.md`](docs/support-matrix.md). The first real run on a GPU is the first
-evidence for both runners; if it surprises you, please report it.
+[`docs/support-matrix.md`](docs/support-matrix.md). The first GPU run against a live server is the first evidence for the served runner; if it surprises you, please report it.
 
 ## How it works
 
@@ -101,6 +96,8 @@ from cellgemma_kit import CellGemma, GenerationConfig, GeneKnockdown
 from cellgemma_kit.runners.transformers import TransformersRunner
 
 runner = TransformersRunner()  # downloads the model weights; bfloat16, device_map="auto"
+# On Apple Silicon Macs, pass device_map="mps" explicitly — "auto" can silently disk-offload
+# part of the 15.5 GB weights and stall generation.
 cg = CellGemma(runner)
 
 prediction = cg.predict(
@@ -111,9 +108,9 @@ prediction = cg.predict(
 print(prediction.top(10))
 ```
 
-This path has never run against real weights (see Status). Construction runs the same start-up
-check against the tokenizer before it loads any weights, so a mismatch
-fails early and by name rather than producing quiet wrong answers.
+Construction runs the start-up check against the tokenizer before loading any weights, so a
+vocabulary mismatch fails early rather than producing quiet wrong answers, and warns if
+`device_map` offloads parameters to disk/meta.
 
 ## Using your own data (AnnData)
 
@@ -148,7 +145,7 @@ change the prompt, so the output looks fine and the decoded values are wrong.
 
 - With `counts=True` the kit normalises to the decoder's measured size, which it can only do for
   decoders that ship controls (`k562`, `tahoe`). For any other decoder it raises
-  `ProfileTargetUnknownError` instead of guessing; pass `target_sum=` if you know the number.
+  `ProfileError` instead of guessing; pass `target_sum=` if you know the number.
 - With `counts=False` you assert the data is already normalised and logged; the kit takes the mean
   of the selected cells and range-checks it. It cannot check the scale beyond that.
 - The library size is summed over every variable in your `AnnData`, as in `scanpy`'s

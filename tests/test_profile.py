@@ -5,15 +5,7 @@ import warnings
 import numpy as np
 import pytest
 
-from cellgemma_kit.errors import (
-    CellGemmaKitWarning,
-    ProfileCoverageError,
-    ProfileDuplicateGeneError,
-    ProfileScaleError,
-    ProfileShapeError,
-    ProfileSparseError,
-    ProfileValueError,
-)
+from cellgemma_kit.errors import CellGemmaKitWarning, ProfileError
 from cellgemma_kit.genes import GeneIndex
 from cellgemma_kit.profile import MIN_EXPRESSED_GENES, CellProfile
 from mini_repo import MINI_DECODER_GENES
@@ -67,29 +59,24 @@ def test_label_is_kept_and_optional(tiny_index: GeneIndex) -> None:
 
 
 def test_from_mapping_rejects_case_colliding_duplicates(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileDuplicateGeneError) as info:
+    with pytest.raises(ProfileError, match=r"Myc.*MYC.*normalise to 'MYC'"):
         CellProfile.from_mapping({"Myc": 1.0, "MYC": 5.0}, tiny_index)
-    assert info.value.symbol == "MYC"
-    assert set(info.value.raw) == {"Myc", "MYC"}
 
 
 def test_from_vector_rejects_duplicates_in_either_order(tiny_index: GeneIndex) -> None:
     for symbols in (["MYC", "myc"], ["myc", "MYC"]):
-        with pytest.raises(ProfileDuplicateGeneError) as info:
+        with pytest.raises(ProfileError, match=r"normalise to 'MYC'"):
             CellProfile.from_vector([1.0, 5.0], symbols, tiny_index, min_coverage=0.0)
-        assert info.value.symbol == "MYC"
 
 
 def test_collision_is_detected_even_for_genes_outside_the_index(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileDuplicateGeneError) as info:
+    with pytest.raises(ProfileError, match=r"normalise to 'ZZZ'"):
         CellProfile.from_mapping({"Zzz": 1.0, "ZZZ": 2.0, "MYC": 1.0}, tiny_index)
-    assert info.value.symbol == "ZZZ"
 
 
 def test_from_vector_length_mismatch_raises(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileShapeError) as info:
+    with pytest.raises(ProfileError, match=r"3 values.*2"):
         CellProfile.from_vector([1.0, 2.0, 3.0], ["MYC", "TP53"], tiny_index, min_coverage=0.0)
-    assert (info.value.expression, info.value.expected) == (3, 2)
 
 
 def test_coverage_is_computed_before_zero_filling(tiny_index: GeneIndex) -> None:
@@ -105,12 +92,8 @@ def test_genes_outside_the_index_do_not_count_towards_coverage(tiny_index: GeneI
 
 
 def test_coverage_below_threshold_raises_naming_the_fraction(big_index: GeneIndex) -> None:
-    with pytest.raises(ProfileCoverageError) as info:
+    with pytest.raises(ProfileError, match=r"1 of the dataset's 1000.*0\.8"):
         CellProfile.from_mapping({"MYC": 1.0}, big_index, min_coverage=0.8)
-    assert info.value.min_coverage == 0.8
-    assert info.value.supplied == 1
-    assert info.value.total == 1000
-    assert "0.8" in str(info.value)
 
 
 def test_coverage_at_exactly_the_threshold_passes(tiny_index: GeneIndex) -> None:
@@ -120,22 +103,18 @@ def test_coverage_at_exactly_the_threshold_passes(tiny_index: GeneIndex) -> None
 
 @pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf"), float("-inf")])
 def test_non_finite_or_negative_values_raise(tiny_index: GeneIndex, bad: float) -> None:
-    with pytest.raises(ProfileValueError) as info:
+    with pytest.raises(ProfileError, match="MYC"):
         CellProfile.from_mapping({"MYC": bad, "TP53": 1.0}, tiny_index, min_coverage=0.0)
-    assert info.value.symbols == ("MYC",)
 
 
 def test_values_beyond_float32_range_raise(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileValueError) as info:
+    with pytest.raises(ProfileError, match="MYC"):
         CellProfile.from_mapping({"MYC": 1e300}, tiny_index, min_coverage=0.0)
-    assert info.value.symbols == ("MYC",)
 
 
 def test_huge_ints_raise_a_typed_error(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileValueError) as info:
+    with pytest.raises(ProfileError, match=r"not numeric.*MYC"):
         CellProfile.from_mapping({"MYC": 10**400}, tiny_index, min_coverage=0.0)
-    assert info.value.symbols == ("MYC",)
-    assert info.value.reason == "not numeric"
 
 
 def _line() -> int:
@@ -176,22 +155,20 @@ def test_public_constructor_has_no_warning_plumbing() -> None:
 
 
 def test_non_numeric_values_raise(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileValueError):
+    with pytest.raises(ProfileError, match="not numeric"):
         CellProfile.from_mapping({"MYC": "high"}, tiny_index, min_coverage=0.0)  # type: ignore[dict-item]
 
 
 def test_values_that_look_like_raw_counts_raise(big_index: GeneIndex) -> None:
     counts = {g: float(i * 7 % 500) for i, g in enumerate(big_index.symbols)}
-    with pytest.raises(ProfileScaleError) as info:
+    with pytest.raises(ProfileError, match=r"499.*counts"):
         CellProfile.from_mapping(counts, big_index)
-    assert info.value.maximum == 499.0
-    assert "counts" in str(info.value)
 
 
 def test_normalised_but_unlogged_values_also_raise(big_index: GeneIndex) -> None:
     # CP10k floats: non-integral, so an integrality test alone would let them through.
     values = {g: 1.0 + (i % 50) * 3.7 + 0.31 for i, g in enumerate(big_index.symbols)}
-    with pytest.raises(ProfileScaleError):
+    with pytest.raises(ProfileError, match="exceeds"):
         CellProfile.from_mapping(values, big_index)
 
 
@@ -200,7 +177,7 @@ def test_scale_boundary_is_inclusive_of_the_ceiling(big_index: GeneIndex) -> Non
     base = dict.fromkeys(big_index.symbols, 1.0)
     ok = _user({**base, "MYC": ceiling}, big_index)
     assert ok.expression.max() == ceiling
-    with pytest.raises(ProfileScaleError):
+    with pytest.raises(ProfileError, match="exceeds"):
         CellProfile.from_mapping({**base, "MYC": ceiling + 0.01}, big_index)
 
 
@@ -213,36 +190,33 @@ def test_sparse_small_integer_log1p_profile_is_not_mistaken_for_counts(
 
 
 def test_too_few_expressed_genes_raises(big_index: GeneIndex) -> None:
-    with pytest.raises(ProfileSparseError) as info:
+    with pytest.raises(ProfileError, match=rf"Only 5.*at least {MIN_EXPRESSED_GENES}"):
         CellProfile.from_mapping(
             dict.fromkeys(big_index.symbols[:5], 1.0), big_index, min_coverage=0.0
         )
-    assert (info.value.expressed, info.value.required) == (5, MIN_EXPRESSED_GENES)
-    assert "200" in str(info.value)
 
 
 def test_expressed_floor_is_met_exactly_at_the_minimum(big_index: GeneIndex) -> None:
     syms = big_index.symbols
     values = dict.fromkeys(syms[:MIN_EXPRESSED_GENES], 1.0)
     assert _user(values, big_index, min_coverage=0.0).expression.sum() == MIN_EXPRESSED_GENES
-    with pytest.raises(ProfileSparseError):
+    with pytest.raises(ProfileError, match="expression above zero"):
         CellProfile.from_mapping(
             dict.fromkeys(syms[: MIN_EXPRESSED_GENES - 1], 1.0), big_index, min_coverage=0.0
         )
 
 
 def test_all_zero_profile_is_rejected_even_on_a_small_panel(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileSparseError) as info:
+    with pytest.raises(ProfileError, match=r"Only 0.*at least 1"):
         CellProfile.from_mapping({"MYC": 0.0}, tiny_index, min_coverage=0.0)
-    assert (info.value.expressed, info.value.required) == (0, 1)
 
 
 def test_direct_construction_is_validated_too(tiny_index: GeneIndex) -> None:
-    with pytest.raises(ProfileShapeError):
+    with pytest.raises(ProfileError, match="align"):
         CellProfile(tiny_index, np.ones(3, np.float32), "bundled_control", 1.0)
-    with pytest.raises(ProfileValueError):
+    with pytest.raises(ProfileError, match="negative"):
         CellProfile(tiny_index, np.array([1, -1, 1, 1], np.float32), "bundled_control", 1.0)
-    with pytest.raises(ProfileScaleError):
+    with pytest.raises(ProfileError, match="exceeds"):
         CellProfile(tiny_index, np.full(4, 99, np.float32), "bundled_control", 1.0)
 
 
@@ -261,7 +235,7 @@ def test_user_origin_warns_about_normalisation(tiny_index: GeneIndex) -> None:
 def test_failed_validation_does_not_also_warn(tiny_index: GeneIndex) -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # a warning here would surface as the wrong exception
-        with pytest.raises(ProfileValueError):
+        with pytest.raises(ProfileError, match="negative"):
             CellProfile.from_mapping({"MYC": -1.0}, tiny_index, min_coverage=0.0)
 
 

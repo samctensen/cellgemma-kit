@@ -6,9 +6,10 @@ imported when a ``TransformersRunner`` is constructed, and their absence raises
 """
 
 import importlib
-from collections.abc import Sequence
+import warnings
+from collections.abc import Iterable, Sequence
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from cellgemma_kit.constants import (
     CONTEXT_TOKENS,
@@ -17,7 +18,12 @@ from cellgemma_kit.constants import (
     TURN_PREFIX,
     TURN_SUFFIX,
 )
-from cellgemma_kit.errors import ContextOverflowError, MissingExtraError, RunnerPreflightError
+from cellgemma_kit.errors import (
+    CellGemmaKitWarning,
+    ContextOverflowError,
+    MissingExtraError,
+    RunnerPreflightError,
+)
 from cellgemma_kit.runners.base import (
     BOS_TOKEN,
     CANARY,
@@ -94,6 +100,28 @@ def _prove_tokenizer(tokenizer: Any) -> tuple[tuple[int, int], int]:  # noqa: AN
     return (eos_id, turn_id), pad_id
 
 
+def _offloaded_devices(model: Any) -> set[str]:  # noqa: ANN401 - a transformers model
+    """Return any offload pseudo-devices ('disk', 'meta') holding parameters of ``model``."""
+    found: set[str] = set()
+    device_map = getattr(model, "hf_device_map", None)
+    if isinstance(device_map, dict):
+        for target in cast("dict[object, object]", device_map).values():
+            if target in {"disk", "meta"}:
+                found.add(str(target))
+    params_fn = getattr(model, "parameters", None)
+    if callable(params_fn):
+        for param in cast("Iterable[object]", params_fn()):
+            device: object = getattr(param, "device", None)
+            if (
+                bool(getattr(param, "is_meta", False))
+                or getattr(device, "type", None) == "meta"
+                or str(device) == "meta"
+            ):
+                found.add("meta")
+                break
+    return found
+
+
 class TransformersRunner:
     """Runs prompts in-process with ``AutoModelForCausalLM``.
 
@@ -107,8 +135,9 @@ class TransformersRunner:
        ``add_special_tokens=False``.
 
     Batches are left-padded. ``completion_tokens`` counts what the model generated up to and
-    including the stop token, never the padding after it. Nothing special-cases MPS: BF16 on
-    MPS and the memory footprint on a unified-memory Mac are unverified.
+    including the stop token, never the padding after it. On Apple Silicon Macs, pass
+    ``device_map="mps"`` rather than ``"auto"``: ``accelerate`` can silently offload part of
+    the 15.5 GB weights to disk/meta under ``"auto"``, stalling generation.
     """
 
     name = "transformers"
@@ -144,6 +173,16 @@ class TransformersRunner:
             detail = f"loading the model raised ImportError: {exc}; the extra includes accelerate"
             raise MissingExtraError(_EXTRA, detail=detail) from exc
         self._model: Any = model.eval()
+        offloaded = _offloaded_devices(self._model)
+        if offloaded:
+            where = ", ".join(sorted(offloaded))
+            warnings.warn(
+                f"Model parameters were offloaded to {where} under device_map={device_map!r}; "
+                "generation may stall or produce no output. On Apple Silicon Macs, pass "
+                "device_map='mps' explicitly if the weights fit in unified memory.",
+                CellGemmaKitWarning,
+                stacklevel=2,
+            )
         self._tokenizer: Any = tokenizer
         self._torch = torch
         self._transformers = transformers

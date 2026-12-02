@@ -23,7 +23,7 @@ from numpy.typing import NDArray
 
 from cellgemma_kit.assets import AssetSource
 from cellgemma_kit.assets.cache import build_once, cache_dir, record_manifest
-from cellgemma_kit.errors import AssetSchemaError, NoBundledControlsError, StaleCacheError
+from cellgemma_kit.errors import AssetError, AssetSchemaError, NoBundledControlsError
 from cellgemma_kit.genes import GeneIndex
 
 _SOURCE_FILE = "controls_sample.json"
@@ -165,7 +165,11 @@ class ControlStore:
         )
         if missing:  # built by an older layout whose SCHEMA was not bumped
             # The rebuild unit is the whole controls directory, not one dataset's subdirectory.
-            raise StaleCacheError(self._root, missing=missing)
+            message = (
+                f"The cache at {self._root} is missing {', '.join(missing)}: it predates this "
+                f"version of cellgemma-kit. Delete {self._root} and it will be rebuilt."
+            )
+            raise AssetError(message)
         self._verified.add(dataset)
 
     def genes(self, dataset: str) -> GeneIndex:

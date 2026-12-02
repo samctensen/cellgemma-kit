@@ -8,7 +8,7 @@ from cellgemma_kit.assets import AssetSource, default_source
 from cellgemma_kit.assets.kg import KGStore
 from cellgemma_kit.context import DecoderContext, load_context
 from cellgemma_kit.decoder import decode
-from cellgemma_kit.errors import CellGemmaKitError, ControlIndexError, GenerationError
+from cellgemma_kit.errors import CellGemmaKitError, GenerationError, ValidationError
 from cellgemma_kit.parse import parse_response
 from cellgemma_kit.perturbations import Perturbation
 from cellgemma_kit.prediction import Prediction
@@ -165,8 +165,11 @@ class CellGemma:
             # A decoder with no controls is left to ctx.control, whose NoBundledControlsError
             # says what to do instead; a range check against zero would only mask it.
             if ctx.spec.has_bundled_controls and not 0 <= request.control_index < ctx.n_controls:
-                raise ControlIndexError(
-                    request.decoder, index=request.control_index, n_controls=ctx.n_controls
+                message = (
+                    f"control_index {request.control_index} is out of range for "
+                    f"{request.decoder!r}, which bundles {ctx.n_controls} control cell(s) "
+                    f"(valid: 0 to {ctx.n_controls - 1})"
                 )
+                raise ValidationError(message)
             cell = ctx.control(request.control_index)
         return build_prompt(cell, request.perturbation, ctx, kg=self._kg)

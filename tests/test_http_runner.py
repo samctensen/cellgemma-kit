@@ -10,7 +10,7 @@ import pytest
 from cellgemma_kit.errors import (
     ContextOverflowError,
     GenerationError,
-    InvalidFinishReasonError,
+    OutputError,
     RunnerError,
     RunnerPreflightError,
 )
@@ -257,7 +257,7 @@ def test_finish_reason_length_is_surfaced_not_hidden() -> None:
 
 def test_an_unknown_finish_reason_is_refused_not_coerced() -> None:
     runner = make(FakeServer(finish_reason="abort"))
-    with pytest.raises(InvalidFinishReasonError):
+    with pytest.raises(OutputError, match="abort"):
         runner.generate(["<bos>x"], GenerationConfig())
 
 

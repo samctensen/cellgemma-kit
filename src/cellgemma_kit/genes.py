@@ -4,12 +4,7 @@ import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from cellgemma_kit.errors import (
-    DuplicateGeneError,
-    EmptyGeneSymbolError,
-    InternalWhitespaceError,
-    UnknownGeneError,
-)
+from cellgemma_kit.errors import UnknownGeneError, ValidationError
 
 _FINGERPRINT_HEX_CHARS = 16
 
@@ -17,15 +12,17 @@ _FINGERPRINT_HEX_CHARS = 16
 def normalize_symbol(symbol: str) -> str:
     """Strip whitespace and uppercase; no alias, Ensembl or ortholog resolution.
 
-    Raises EmptyGeneSymbolError if nothing is left after stripping, and
-    InternalWhitespaceError if whitespace remains inside the symbol (it would
-    split into several tokens in prompts and alias the fingerprint's separator).
+    Raises ValidationError if nothing is left after stripping or if whitespace remains
+    inside the symbol (it would split into several tokens in prompts and alias the
+    fingerprint's separator).
     """
     folded = _fold(symbol)
     if not folded:
-        raise EmptyGeneSymbolError(symbol)
+        message = f"Gene symbol {symbol!r} is empty after stripping whitespace"
+        raise ValidationError(message)
     if any(c.isspace() for c in folded):
-        raise InternalWhitespaceError(symbol)
+        message = f"Gene symbol {symbol!r} contains internal whitespace"
+        raise ValidationError(message)
     return folded
 
 
@@ -58,7 +55,8 @@ class GeneIndex:
         positions: dict[str, int] = {}
         for i, symbol in enumerate(normalized):
             if symbol in positions:
-                raise DuplicateGeneError(symbol)
+                message = f"Gene symbol {symbol!r} appears more than once after normalisation"
+                raise ValidationError(message)
             positions[symbol] = i
         digest = hashlib.sha256("\n".join(normalized).encode("utf-8")).hexdigest()
         object.__setattr__(self, "symbols", normalized)

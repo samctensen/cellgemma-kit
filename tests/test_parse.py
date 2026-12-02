@@ -7,7 +7,7 @@ from hypothesis import strategies as st
 
 from cellgemma_kit.errors import (
     CellGemmaKitWarning,
-    InvalidFinishReasonError,
+    OutputError,
     SuspiciousOutputError,
     TruncatedOutputError,
 )
@@ -267,7 +267,7 @@ def test_kept_fraction_is_zero_for_empty_input_not_a_division_error() -> None:
 def test_an_unrecognised_finish_reason_is_refused_not_read_as_a_clean_stop(
     small_index: GeneIndex,
 ) -> None:
-    with pytest.raises(InvalidFinishReasonError, match="Length"):
+    with pytest.raises(OutputError, match="Length"):
         parse_response("+MYC", small_index, finish_reason="Length")  # type: ignore[arg-type]
 
 

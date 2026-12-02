@@ -10,10 +10,10 @@ from cellgemma_kit.assets.cache import SCHEMA, cache_dir
 from cellgemma_kit.assets.controls import ControlStore
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.errors import (
+    AssetError,
     AssetNotFoundError,
     AssetSchemaError,
     NoBundledControlsError,
-    StaleCacheError,
 )
 from mini_repo import (
     CELLS_PER_DATASET,
@@ -289,18 +289,16 @@ def test_open_writes_a_manifest(mini_source: LocalDirSource) -> None:
 
 
 @pytest.mark.parametrize("missing", ["genes.txt", "cells.npy", "prompts.txt", "cell_ids.txt"])
-def test_cached_dataset_missing_a_file_raises_a_typed_stale_cache_error(
+def test_cached_dataset_missing_a_file_raises_stale_cache_error(
     mini_source: LocalDirSource, missing: str
 ) -> None:
     ControlStore.open(mini_source)
     (cache_dir(mini_source) / "controls" / "k562" / missing).unlink()
     cs = ControlStore.open(mini_source)  # a stale directory still opens
-    with pytest.raises(StaleCacheError, match=missing) as exc:
+    with pytest.raises(AssetError, match=missing) as exc:
         cs.cell_id("k562", 0)
-    assert exc.value.path == cache_dir(mini_source) / "controls"
-    assert exc.value.missing == (f"k562/{missing}",)
     assert "predates" in str(exc.value)
-    assert str(cache_dir(mini_source)) in str(exc.value)
+    assert str(cache_dir(mini_source) / "controls") in str(exc.value)
 
 
 def test_stale_dataset_is_refused_by_every_accessor(mini_source: LocalDirSource) -> None:
@@ -315,7 +313,7 @@ def test_stale_dataset_is_refused_by_every_accessor(mini_source: LocalDirSource)
         lambda d: cs.cell_id(d, 0),
     )
     for call in calls:
-        with pytest.raises(StaleCacheError):
+        with pytest.raises(AssetError, match="predates"):
             call("k562")
 
 
@@ -333,10 +331,10 @@ def test_the_schema_was_bumped_for_the_cell_ids_layout() -> None:
 def test_following_the_stale_cache_remedy_actually_repairs_it(mini_source: LocalDirSource) -> None:
     ControlStore.open(mini_source)
     (cache_dir(mini_source) / "controls" / "k562" / "cell_ids.txt").unlink()
-    with pytest.raises(StaleCacheError) as exc:
+    with pytest.raises(AssetError, match="predates"):
         ControlStore.open(mini_source).cell_id("k562", 0)
 
-    shutil.rmtree(exc.value.path)  # exactly what the error says to delete
+    shutil.rmtree(cache_dir(mini_source) / "controls")  # exactly what the error says to delete
 
     repaired = ControlStore.open(mini_source)
     assert set(repaired.datasets()) == set(MINI_DATASETS)

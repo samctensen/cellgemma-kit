@@ -20,11 +20,8 @@ from cellgemma_kit.errors import (
     AssetNotFoundError,
     AssetSchemaError,
     ContextMismatchError,
-    DecoderInputValueError,
-    DecoderNumericError,
-    DecoderShapeError,
-    DecoderWeightValueError,
     TruncatedOutputError,
+    ValidationError,
 )
 from cellgemma_kit.parse import RankedResponse
 
@@ -109,7 +106,8 @@ def _require(
         message = f"{source}: tensor {name!r} has shape {tensor.shape}, expected {shape}"
         raise AssetSchemaError(message)
     if not bool(np.isfinite(tensor).all()):
-        raise DecoderWeightValueError(name, source=source, reason="not finite")
+        message = f"{source}: tensor {name!r} is not finite; the file may be corrupt"
+        raise AssetSchemaError(message)
     return tensor.astype(np.float32, copy=False)
 
 
@@ -129,8 +127,8 @@ class ExpressionDecoder:
         width = config.input_dim + 1  # the control value is concatenated onto the features
         bn = {f: _require(weights, f"mlp.0.{f}", (width,), source) for f in _BN_FIELDS}
         if bool((bn["running_var"] < 0).any()):
-            tensor = "mlp.0.running_var"
-            raise DecoderWeightValueError(tensor, source=source, reason="negative")
+            message = f"{source}: tensor 'mlp.0.running_var' is negative; the file may be corrupt"
+            raise AssetSchemaError(message)
         for field in _BN_FIELDS:
             alias = weights.get(f"bn0.{field}")
             if alias is not None and (
@@ -202,24 +200,27 @@ class ExpressionDecoder:
         shape = tuple(features.shape)
         width = self._config.input_dim
         if len(shape) != 2 or shape[1] != width:  # noqa: PLR2004
-            what = "features"
-            raise DecoderShapeError(what, actual=shape, expected=f"(n, {width})")
+            message = f"Decoder features has shape {shape}; expected (n, {width})"
+            raise ValidationError(message)
         if tuple(control.shape) != (shape[0],):
-            what = "control"
-            expected = f"({shape[0]},), one per feature row"
-            raise DecoderShapeError(what, actual=tuple(control.shape), expected=expected)
+            message = (
+                f"Decoder control has shape {tuple(control.shape)}; "
+                f"expected ({shape[0]},), one per feature row"
+            )
+            raise ValidationError(message)
         with np.errstate(over="ignore"):  # a float64 beyond float32 range becomes inf, caught below
             feats = np.asarray(features, dtype=np.float32)
             ctrl = np.asarray(control, dtype=np.float32)
         for what, array in (("features", feats), ("control", ctrl)):
             bad = _count_non_finite(array)
             if bad:
-                raise DecoderInputValueError(what, count=bad)
+                message = f"Decoder {what} holds {bad} value(s) that are not finite"
+                raise ValidationError(message)
         negative = int((ctrl < 0).sum())
         if negative:
             # The card's transform is only meaningful for control >= 0 (log1p expression).
-            what = "control"
-            raise DecoderInputValueError(what, count=negative, reason="negative")
+            message = f"Decoder control holds {negative} value(s) that are negative"
+            raise ValidationError(message)
         return feats
 
     @staticmethod
@@ -229,8 +230,8 @@ class ExpressionDecoder:
         # plausible 1e-6; the card computes every row and returns NaN. We raise instead.
         bad_logits = _count_non_finite(x)
         if bad_logits:
-            stage = "logits"
-            raise DecoderNumericError(stage, count=bad_logits)
+            message = f"Decoder logits has {bad_logits} non-finite value(s) from finite inputs"
+            raise ValidationError(message)
         ctrl_safe = control + _OUT_EPS
         nonneg = x >= 0
         ctrl_safe[nonneg] = control[nonneg] - _OUT_EPS
@@ -246,8 +247,8 @@ class ExpressionDecoder:
         out = neg_delta + _OUT_EPS
         bad = _count_non_finite(out)
         if bad:
-            stage = "output"
-            raise DecoderNumericError(stage, count=bad)
+            message = f"Decoder output has {bad} non-finite value(s) from finite inputs"
+            raise ValidationError(message)
         return out
 
 
@@ -298,30 +299,36 @@ def decode(  # noqa: PLR0913
 
     name = ctx.spec.name
     if prompt.genes_fingerprint != ctx.genes.fingerprint:
-        raise ContextMismatchError(
-            name,
-            expected=ctx.genes.fingerprint,
-            actual=prompt.genes_fingerprint,
-            what="prompt gene fingerprint",
+        message = (
+            f"Mismatch in prompt gene fingerprint for decoder {name!r}: "
+            f"expected {ctx.genes.fingerprint}, got {prompt.genes_fingerprint}. "
+            f"The pieces were built from different sources."
         )
+        raise ContextMismatchError(message)
     if prompt.decoder != name:
         # Decoders can share a gene list, so the fingerprint alone cannot tell them apart.
-        raise ContextMismatchError(
-            name, expected=name, actual=prompt.decoder, what="prompt decoder"
+        message = (
+            f"Mismatch in prompt decoder for decoder {name!r}: "
+            f"expected {name}, got {prompt.decoder}. "
+            f"The pieces were built from different sources."
         )
+        raise ContextMismatchError(message)
     if response.genes_fingerprint != ctx.genes.fingerprint:
         # The calls' gene indices refer to another gene list: every value would land on the
         # wrong gene. Compared whole, not sampled, so lists that agree on the called genes fail.
-        raise ContextMismatchError(
-            name,
-            expected=ctx.genes.fingerprint,
-            actual=response.genes_fingerprint,
-            what="response gene fingerprint",
+        message = (
+            f"Mismatch in response gene fingerprint for decoder {name!r}: "
+            f"expected {ctx.genes.fingerprint}, got {response.genes_fingerprint}. "
+            f"The pieces were built from different sources."
         )
+        raise ContextMismatchError(message)
     if prompt.revision != ctx.revision:
-        raise ContextMismatchError(
-            name, expected=ctx.revision, actual=prompt.revision, what="prompt asset revision"
+        message = (
+            f"Mismatch in prompt asset revision for decoder {name!r}: "
+            f"expected {ctx.revision}, got {prompt.revision}. "
+            f"The pieces were built from different sources."
         )
+        raise ContextMismatchError(message)
     report = response.report
     if report.truncated:
         raise TruncatedOutputError(n_tokens=report.n_tokens, n_calls=report.n_calls)

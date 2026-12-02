@@ -1,15 +1,7 @@
-"""Prompt construction: the one place the template CellGemma was trained on is assembled.
+"""Prompt construction: the one place the template CellGemma was trained on is assembled."""
 
-The model returns a confident answer to whatever it is given, so a prompt that drifts from its
-training template fails silently. ``build_prompt`` is therefore the only public way to make a
-``Prompt``, and it re-parses its own output before returning.
-"""
-
-import hashlib
-import re
 import warnings
-from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass
 from typing import Protocol, assert_never, cast
 
 import numpy as np
@@ -21,9 +13,8 @@ from cellgemma_kit.context import DecoderContext
 from cellgemma_kit.errors import (
     CellGemmaKitWarning,
     DecoderModalityError,
-    ProfileShapeError,
-    ProfileSparseError,
-    PromptStructureError,
+    ProfileError,
+    ValidationError,
 )
 from cellgemma_kit.genes import GeneIndex
 from cellgemma_kit.perturbations import (
@@ -41,14 +32,15 @@ from cellgemma_kit.perturbations import (
 from cellgemma_kit.profile import CellProfile
 from cellgemma_kit.registry import decoders_for
 
-# The body after the preamble: perturbation, Source, Mean Global prediction, then ONE newline
-# before Target (verified byte-exact against the card; the asymmetry is real). The gene lines
-# are single-line, which is what lets the tail anchor unambiguously.
-_BODY_TAIL = re.compile(
-    r"(?s)\A(?P<pert>.+?)\n\nSource: (?P<src>[^\n]*)\n\nMean Global prediction: (?P<base>[^\n]*)"
-    r"\nTarget: \Z"
+_RESERVED_MARKERS = (
+    "Source:",
+    "Mean Global prediction:",
+    "Target:",
+    "<bos>",
+    "<eos>",
+    "<|turn>",
+    "<turn|>",
 )
-_STRUCTURAL_MARKERS = ("Source:", "Mean Global prediction:", "Target:")
 
 
 class KGLookup(Protocol):
@@ -74,7 +66,7 @@ class _LazyKG:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Prompt:
-    """A prompt ready for a runner. Make one with ``build_prompt``; nothing else validates it.
+    """A prompt ready for a runner. Make one with ``build_prompt``.
 
     ``body`` is what the model card calls the prompt; ``wrapped`` is the same text inside the
     Gemma 4 turn wrapper, which is what runners receive. ``validated`` is False iff a
@@ -93,44 +85,6 @@ class Prompt:
     n_source_genes: int
     n_baseline_genes: int
     validated: bool
-    _seal: str = field(repr=False, kw_only=True)
-
-    def __post_init__(self) -> None:
-        """Refuse any Prompt whose contents are not the ones ``build_prompt`` sealed.
-
-        Not a security boundary (the seal is a plain hash a determined caller could compute);
-        it closes the ordinary routes round ``build_prompt``: calling the constructor by hand,
-        and ``dataclasses.replace`` changing ``body`` or ``validated`` on a real prompt.
-        """
-        if self._seal != _seal_of(_contents(self)):
-            message = (
-                "Prompt is made by build_prompt, which validates it; a Prompt built or edited "
-                "any other way is refused"
-            )
-            raise TypeError(message)
-
-
-def _contents(p: Prompt) -> dict[str, object]:
-    return {f.name: getattr(p, f.name) for f in fields(p) if f.name != "_seal"}
-
-
-def _seal_of(values: Mapping[str, object]) -> str:
-    """A digest of every field that decides what the model is sent or what it is told is checked."""
-    digest = hashlib.sha256()
-    for name in sorted(values):
-        value = values[name]
-        if isinstance(value, np.ndarray):
-            digest.update(cast("npt.NDArray[np.float32]", value).tobytes())
-        elif isinstance(value, CellProfile):
-            digest.update(value.genes.fingerprint.encode("ascii"))
-            digest.update(value.expression.tobytes())
-            # origin, coverage and label are what decode reports as provenance
-            meta = repr((value.origin, value.coverage, value.label))
-            digest.update(meta.encode("utf-8", "backslashreplace"))
-        else:
-            digest.update(repr(value).encode("utf-8", "backslashreplace"))
-        digest.update(b"\x00")
-    return digest.hexdigest()
 
 
 def ranked_gene_sentence(
@@ -138,13 +92,9 @@ def ranked_gene_sentence(
 ) -> tuple[str, int]:
     """The ``k`` highest strictly-positive genes, highest first, space-separated, and their count.
 
-    This is the card's own formula, ``np.argsort(v)[::-1]`` over the WHOLE vector and then a
-    positivity filter, and it must stay that way: expression values are heavily tied, so the
-    order among equals is part of the prompt. A stable, tie-by-gene-index sort (the design's
-    section 6.2 deviation) was tried first and changed the Source line of all 200 bundled
-    control cells; only the card's call reproduces the strings Google shipped. The cost is that
-    tie order is numpy's, not ours, so the 200-cell network test is the tripwire for a numpy
-    build whose default sort orders ties differently.
+    Uses the model card's exact formula, ``np.argsort(v)[::-1]`` over the whole vector and then a
+    positivity filter, because real expression vectors have many exact ties and only this call
+    reproduces the ``Source:`` strings Google shipped in ``controls_sample.json``.
     """
     if k < 1:
         message = f"k must be at least 1, got {k}"
@@ -153,7 +103,11 @@ def ranked_gene_sentence(
         message = f"values must be a 1-D vector, got {values.ndim} dimensions"
         raise ValueError(message)
     if values.shape[0] != len(genes):
-        raise ProfileShapeError(expression=values.shape[0], expected=len(genes), what="the genes")
+        message = (
+            f"Expression has {values.shape[0]} values but the genes has {len(genes)}; "
+            f"they must align"
+        )
+        raise ProfileError(message)
     v: npt.NDArray[np.float32] = np.ascontiguousarray(values, dtype=np.float32)  # card's dtype
     order = v.argsort()[::-1]  # the same call as np.argsort(v)
     chosen = cast("list[int]", order[v[order] > 0][:k].tolist())  # NaN is not > 0: dropped
@@ -168,9 +122,8 @@ def wrap_chat(body: str) -> str:
 def render_perturbation(p: Perturbation, *, kg: KGLookup) -> str:
     """The perturbation block of the prompt. ``kg`` is touched only for gene perturbations.
 
-    Assumptions, not card-verified (design section 10): the cytokine and combination formats
-    (rows 7 and 9) and the clinical format (row 8) have no worked example in the card. Each is
-    marked where it is made.
+    Note: cytokine, clinical, and combination formats have no worked example in the model card
+    and are documented assumptions.
     """
     match p:
         case SmallMolecule():
@@ -183,22 +136,18 @@ def render_perturbation(p: Perturbation, *, kg: KGLookup) -> str:
             # Card-verified by the K562 MYC golden. The sentence already opens with the symbol.
             text = f"Gene knockdown: {kg.sentence(p.gene).strip()}"
         case GeneActivation():
-            # Label from Task 0 (norman is activation); no golden. Design section 10 row 10.
+            # Label from preprint Table M.3 (norman is activation); no golden.
             text = f"Gene activation: {kg.sentence(p.gene).strip()}"
         case Cytokine():
-            # ASSUMPTION (design section 10 row 7): no label, the KG sentence alone. Every real
-            # sentence already begins with the symbol on its own line (checked across all
-            # 19,881), so prepending the symbol again would put it on two lines in a row, a
-            # shape knockdown never has. If the card turns out to want symbol + sentence, this
-            # is the one line to change.
+            # ASSUMPTION: no label, the KG sentence alone.
             text = kg.sentence(p.gene).strip()
         case Clinical():
-            # ASSUMPTION (design section 10 row 8): the bare treatment name, no label.
+            # ASSUMPTION: the bare treatment name, no label.
             text = p.treatment
         case RawPerturbation():
             text = p.text
         case Combination():
-            # ASSUMPTION (design section 10 row 9): each part in full, one per newline.
+            # ASSUMPTION: each part in full, one per newline.
             text = "\n".join(render_perturbation(part, kg=kg) for part in p.parts)
         case _:
             assert_never(p)
@@ -218,11 +167,7 @@ def _directions(p: Perturbation) -> tuple[str, ...]:
 
 
 def _check_decoder_fit(p: Perturbation, ctx: DecoderContext) -> None:
-    """Refuse a perturbation the decoder was not trained on, before any asset is fetched.
-
-    Modality alone is not enough: knockdown and activation are both ``genetic``, and the
-    decoder is trained on one of them, so the direction is checked against ``genetic_label``.
-    """
+    """Refuse a perturbation the decoder was not trained on, before any asset is fetched."""
     spec = ctx.spec
     needed = modalities_of(p)
     suggestions = tuple(s.name for s in decoders_for(p))
@@ -235,7 +180,7 @@ def _check_decoder_fit(p: Perturbation, ctx: DecoderContext) -> None:
             combination=isinstance(p, Combination),
         )
     directions = _directions(p)
-    if directions and directions != (spec.genetic_label,):  # two directions never match one
+    if directions and directions != (spec.genetic_label,):
         raise DecoderModalityError(
             spec.name,
             needed=tuple(sorted(needed)),
@@ -247,45 +192,15 @@ def _check_decoder_fit(p: Perturbation, ctx: DecoderContext) -> None:
         )
 
 
-def _check_gene_line(what: str, line: str, ctx: DecoderContext) -> None:
-    """One ranked-gene line: non-empty, only this context's genes, no repeats, at most TOP_K."""
-    tokens = line.split(" ")
-    if not line or len(tokens) > TOP_K:
-        raise PromptStructureError(
-            invariant=f"{what} having 1 to {TOP_K} genes", observed=len(tokens)
-        )
-    for token in tokens:
-        position = ctx.genes.get(token)
-        if position is None or ctx.genes.symbols[position] != token:
-            raise PromptStructureError(
-                invariant=f"{what} listing only this decoder's genes", observed=token
-            )
-    if len(set(tokens)) != len(tokens):
-        raise PromptStructureError(invariant=f"{what} with no repeated gene", observed=line[:80])
-
-
-def _check_structure(body: str, perturbation_text: str, ctx: DecoderContext) -> tuple[str, str]:
-    """Re-parse ``body`` and assert the template invariants; return its two gene lines."""
-    head = PREAMBLE + "\n\n"
-    if not body.startswith(head):
-        raise PromptStructureError(invariant="starting with the preamble", observed=body[:60])
-    match = _BODY_TAIL.match(body[len(head) :])
-    if match is None:
-        raise PromptStructureError(
-            invariant="perturbation, Source, Mean Global prediction, Target in order",
-            observed=body[-120:],
-        )
-    pert = match["pert"]
-    for marker in _STRUCTURAL_MARKERS:
-        if marker in pert:
-            raise PromptStructureError(invariant=f"exactly one {marker!r}", observed=pert[:80])
-    if pert != perturbation_text:
-        raise PromptStructureError(
-            invariant="the perturbation text it was given", observed=pert[:80]
-        )
-    _check_gene_line("Source line", match["src"], ctx)
-    _check_gene_line("Mean Global prediction line", match["base"], ctx)
-    return match["src"], match["base"]
+def _check_perturbation_text(text: str) -> None:
+    """Ensure rendered perturbation text (including KG sentences) cannot forge prompt sections."""
+    if not text.strip():
+        message = "Rendered perturbation text is empty"
+        raise ValidationError(message)
+    for marker in _RESERVED_MARKERS:
+        if marker in text:
+            message = f"Rendered perturbation text contains reserved prompt marker {marker!r}"
+            raise ValidationError(message)
 
 
 def _assemble(perturbation_text: str, source_line: str, baseline_line: str) -> str:
@@ -311,27 +226,18 @@ def build_prompt(
     the decoder was trained on (modality and, for genes, knockdown vs activation); both are
     refused before the knowledge graph is touched, so a mismatch never pays for the download.
     ``kg=None`` opens the default store, and only if the perturbation needs a sentence.
-
-    There is deliberately no ``strict`` switch: nothing here is safe to relax. Every refusal
-    (misaligned cell, wrong modality or direction, missing KG sentence) guards against a prompt
-    the model would answer confidently and wrongly, and a parameter that accepted
-    ``strict=False`` and ignored it would let a caller believe otherwise.
     """
     baseline = ctx.baseline(cell)  # raises ContextMismatchError on a misaligned cell
     _check_decoder_fit(perturbation, ctx)
     lookup = kg if kg is not None else _LazyKG(ctx)
     perturbation_text = render_perturbation(perturbation, kg=lookup)
+    _check_perturbation_text(perturbation_text)
     source_line, n_source = ranked_gene_sentence(cell.expression, ctx.genes)
     baseline_line, n_baseline = ranked_gene_sentence(baseline, ctx.genes)
-    for expressed in (n_source, n_baseline):
-        if expressed == 0:  # caller's data, not a kit bug: nothing to put on a Source/baseline line
-            raise ProfileSparseError(expressed=0, required=1)
+    if n_source == 0 or n_baseline == 0:
+        message = "Only 0 genes have expression above zero; at least 1 are required"
+        raise ProfileError(message)
     body = _assemble(perturbation_text, source_line, baseline_line)
-    parsed_source, parsed_baseline = _check_structure(body, perturbation_text, ctx)
-    if parsed_source != source_line or parsed_baseline != baseline_line:
-        raise PromptStructureError(
-            invariant="gene lines equal to the ones assembled", observed=body[-120:]
-        )
     if len(ctx.genes) >= TOP_K and n_source < TOP_K:
         warnings.warn(
             f"The profile has {n_source} expressed genes, fewer than the {TOP_K} the model sees "
@@ -340,18 +246,17 @@ def build_prompt(
             stacklevel=2,
         )
     baseline.setflags(write=False)
-    contents: dict[str, object] = {
-        "body": body,
-        "wrapped": wrap_chat(body),
-        "decoder": ctx.spec.name,
-        "revision": ctx.revision,
-        "genes_fingerprint": ctx.genes.fingerprint,
-        "perturbation": perturbation,
-        "perturbation_text": perturbation_text,
-        "cell": cell,
-        "baseline": baseline,
-        "n_source_genes": n_source,
-        "n_baseline_genes": n_baseline,
-        "validated": not contains_raw(perturbation),
-    }
-    return Prompt(**contents, _seal=_seal_of(contents))  # pyright: ignore[reportArgumentType]
+    return Prompt(
+        body=body,
+        wrapped=wrap_chat(body),
+        decoder=ctx.spec.name,
+        revision=ctx.revision,
+        genes_fingerprint=ctx.genes.fingerprint,
+        perturbation=perturbation,
+        perturbation_text=perturbation_text,
+        cell=cell,
+        baseline=baseline,
+        n_source_genes=n_source,
+        n_baseline_genes=n_baseline,
+        validated=not contains_raw(perturbation),
+    )

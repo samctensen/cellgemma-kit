@@ -31,12 +31,17 @@ def test_real_contexts_cross_validate_and_have_uppercase_keys(decoder: str) -> N
 
 
 def test_the_measured_library_sizes_named_in_the_error_are_the_real_ones() -> None:
-    # The sizes quoted by ProfileTargetUnknownError were measured once by hand. This ties the
-    # words to the data: the real controls must still sum to them, for every cell.
-    from cellgemma_kit.errors import ProfileTargetUnknownError  # noqa: PLC0415
+    # The sizes quoted by profile_from_anndata(counts=True) on a control-less decoder were
+    # measured once by hand. This ties the words to the data: the real controls must still sum
+    # to them, for every cell.
+    from cellgemma_kit.anndata import _library_target  # noqa: PLC0415  # pyright: ignore[reportPrivateUsage]
+    from cellgemma_kit.errors import ProfileError  # noqa: PLC0415
 
-    message = str(ProfileTargetUnknownError("x"))
     source = default_source()
+    bare = load_context("sciplex", source=source)
+    with pytest.raises(ProfileError) as exc:
+        _library_target(bare, None, [])
+    message = str(exc.value)
     for decoder in ("k562", "tahoe"):
         ctx = load_context(decoder, source=source)
         sizes = {

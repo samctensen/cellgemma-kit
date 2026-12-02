@@ -20,7 +20,12 @@ from typing import Any, cast
 import pytest
 
 from cellgemma_kit.constants import CONTEXT_TOKENS, DEFAULT_REPO, DEFAULT_REVISION
-from cellgemma_kit.errors import ContextOverflowError, MissingExtraError, RunnerPreflightError
+from cellgemma_kit.errors import (
+    CellGemmaKitWarning,
+    ContextOverflowError,
+    MissingExtraError,
+    RunnerPreflightError,
+)
 from cellgemma_kit.runners import Runner, ValidatedRunner
 from cellgemma_kit.runners.base import GenerationConfig
 from cellgemma_kit.runners.transformers import TransformersRunner
@@ -113,6 +118,8 @@ class Knobs:
     stop_with_eos: bool = False
     inject_special: bool = False
     model_import_error: bool = False
+    hf_device_map: dict[str, Any] | None = None
+    has_meta_param: bool = False
     reply: Callable[[int], str] = lambda n: f"n{n}"
 
 
@@ -240,6 +247,14 @@ class StubModel:
         self._w = world
         self.device = device
         self.training = True
+        if world.knobs.hf_device_map is not None:
+            self.hf_device_map = world.knobs.hf_device_map
+
+    def parameters(self) -> Iterator[Any]:
+        if self._w.knobs.has_meta_param:
+            yield type("_Param", (), {"device": "meta", "is_meta": True})()
+            return
+        yield type("_Param", (), {"device": self.device, "is_meta": False})()
 
     def eval(self) -> "StubModel":
         self.training = False
@@ -859,4 +874,26 @@ def test_a_max_new_tokens_larger_than_the_window_is_refused_for_any_prompt() -> 
         TransformersRunner().generate(
             ["<bos>"], GenerationConfig(max_new_tokens=CONTEXT_TOKENS + 1)
         )
+
+
+# --- silent disk/meta offload warning -------------------------------------------------------
+
+
+@pytest.mark.parametrize("offload", ["disk", "meta"])
+def test_offload_in_hf_device_map_warns(install: Install, offload: str) -> None:
+    install(hf_device_map={"layers.0": "mps:0", "lm_head": offload})
+    with pytest.warns(CellGemmaKitWarning, match=rf"offloaded to {offload}.*device_map='mps'"):
+        TransformersRunner()
+
+
+def test_meta_parameter_warns(install: Install) -> None:
+    install(has_meta_param=True)
+    with pytest.warns(CellGemmaKitWarning, match="offloaded to meta"):
+        TransformersRunner()
+
+
+def test_resident_device_map_does_not_warn(install: Install) -> None:
+    install(hf_device_map={"layers.0": "mps:0", "lm_head": "mps:0"})
+    TransformersRunner(device_map="mps")  # filterwarnings = error ensures no warning
+
 

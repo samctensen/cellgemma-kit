@@ -157,9 +157,8 @@ def test_decode_refuses_a_prompt_built_for_another_gene_list(
     )
     # The response matches ctx, so only the prompt's own fingerprint can give this away.
     r = parse_response("+MYC", other, finish_reason="stop")
-    with pytest.raises(ContextMismatchError) as exc:
+    with pytest.raises(ContextMismatchError, match="prompt gene fingerprint"):
         decode(r, a_prompt(mini_ctx), ctx)
-    assert exc.value.what == "prompt gene fingerprint"
 
 
 @pytest.mark.parametrize("route", ["copy", "deepcopy", "pickle", "replace"])
@@ -318,21 +317,13 @@ def test_a_mismatch_error_names_the_quantity_and_both_values(
     mini_ctx: DecoderContext, mini_ctx_sm: DecoderContext, a_prompt: APrompt
 ) -> None:
     r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
-    with pytest.raises(ContextMismatchError) as exc:
+    with pytest.raises(ContextMismatchError, match=r"prompt decoder.*k562.*tahoe"):
         decode(r, a_prompt(mini_ctx_sm), mini_ctx)
-    assert (exc.value.what, exc.value.expected, exc.value.actual) == (
-        "prompt decoder",
-        "k562",
-        "tahoe",
-    )
     later = load_context("k562", source=LocalDirSource(MINI_REPO_DIR, revision="later"))
-    with pytest.raises(ContextMismatchError) as exc:
+    with pytest.raises(
+        ContextMismatchError, match=rf"prompt asset revision.*later.*{mini_ctx.revision}"
+    ):
         decode(r, a_prompt(mini_ctx), later)
-    assert (exc.value.what, exc.value.expected, exc.value.actual) == (
-        "prompt asset revision",
-        "later",
-        mini_ctx.revision,
-    )
 
 
 def _pred(ctx: DecoderContext, a_prompt: APrompt, text: str) -> Prediction:
@@ -408,11 +399,11 @@ def test_decode_refuses_a_response_parsed_against_another_gene_list(
     # The prompt agrees with ctx and the response does not, so the two fingerprints differ and a
     # raise that reported the prompt's instead of the response's would be visible.
     assert prompt.genes_fingerprint == mini_ctx.genes.fingerprint != r.genes_fingerprint
-    with pytest.raises(ContextMismatchError) as exc:
+    with pytest.raises(
+        ContextMismatchError,
+        match=rf"response gene fingerprint.*{mini_ctx.genes.fingerprint}.*{r.genes_fingerprint}",
+    ):
         decode(r, prompt, mini_ctx)
-    assert exc.value.what == "response gene fingerprint"
-    assert exc.value.expected == mini_ctx.genes.fingerprint
-    assert exc.value.actual == r.genes_fingerprint
 
 
 @pytest.mark.parametrize("route", ["copy", "deepcopy", "pickle", "replace"])

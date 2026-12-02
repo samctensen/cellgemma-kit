@@ -26,8 +26,6 @@ from cellgemma_kit.decoder import ExpressionDecoder
 from cellgemma_kit.errors import (
     AssetSchemaError,
     ContextMismatchError,
-    ContextPartsMismatchError,
-    GeneOrderMismatchError,
     NoBundledControlsError,
     ValidationError,
 )
@@ -122,21 +120,26 @@ class DecoderContext:
         """Refuse pieces that cannot belong together, by provenance rather than shape."""
         name = self.spec.name
         if self.decoder.dataset != name:
-            problem = (
+            message = (
+                f"Decoder context for {name!r} is inconsistent: "
                 f"the decoder weights were loaded for {self.decoder.dataset!r}, not {name!r}; "
                 f"every decoder is the same width, so a mix would predict plausibly and wrongly"
             )
-            raise ContextPartsMismatchError(name, problem=problem)
+            raise ContextMismatchError(message)
         if self.mean_delta.origin != _mean_delta_path(name):
-            problem = (
+            message = (
+                f"Decoder context for {name!r} is inconsistent: "
                 f"the mean-delta vector was read from {self.mean_delta.origin!r}, not "
                 f"{_mean_delta_path(name)!r}; every decoder's vector can be the same length, "
                 f"so a mix would shift every value by another dataset's offsets"
             )
-            raise ContextPartsMismatchError(name, problem=problem)
+            raise ContextMismatchError(message)
         if len(self.genes) != len(self.mean_delta):
-            problem = f"{len(self.genes)} genes but {len(self.mean_delta)} mean-delta values"
-            raise ContextPartsMismatchError(name, problem=problem)
+            message = (
+                f"Decoder context for {name!r} is inconsistent: "
+                f"{len(self.genes)} genes but {len(self.mean_delta)} mean-delta values"
+            )
+            raise ContextMismatchError(message)
 
     @property
     def repo(self) -> str:
@@ -163,12 +166,20 @@ class DecoderContext:
         store = ControlStore.open(self.source)
         theirs = store.genes(self.spec.name).symbols
         if theirs != self.genes.symbols:
-            raise GeneOrderMismatchError(
-                self.spec.name,
-                mean_delta=self.genes.symbols,
-                controls=theirs,
-                position=_first_difference(self.genes.symbols, theirs),
+            position = _first_difference(self.genes.symbols, theirs)
+            where = (
+                f"first differing at position {position}: {self.genes.symbols[position]!r} in "
+                f"mean_delta_global.json against {theirs[position]!r} in controls_sample.json"
+                if position is not None
+                else "one is a prefix of the other"
             )
+            message = (
+                f"Decoder {self.spec.name!r}: mean_delta_global.json lists {len(self.genes)} "
+                f"genes and controls_sample.json lists {len(theirs)}, in a different order "
+                f"({where}). Control cells are aligned to the second, so using them would shift "
+                f"every value."
+            )
+            raise AssetSchemaError(message)
         self._opened.append(store)
         return store
 
@@ -193,9 +204,12 @@ class DecoderContext:
         invisible here: the numbers are used as given.
         """
         if cell.genes.fingerprint != self.genes.fingerprint:
-            raise ContextMismatchError(
-                self.spec.name, expected=self.genes.fingerprint, actual=cell.genes.fingerprint
+            message = (
+                f"Profile gene fingerprint {cell.genes.fingerprint} does not match decoder "
+                f"{self.spec.name!r} ({self.genes.fingerprint}): it was built for a different "
+                f"gene list"
             )
+            raise ContextMismatchError(message)
         return np.maximum(cell.expression + self.mean_delta.values, np.float32(0.0))
 
 

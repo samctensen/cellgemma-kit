@@ -22,9 +22,7 @@ from cellgemma_kit.errors import (
     ContextMismatchError,
     MissingExtraError,
     NoBundledControlsError,
-    ProfileSparseError,
-    ProfileTargetUnknownError,
-    ProfileValueError,
+    ProfileError,
 )
 from cellgemma_kit.prediction import Prediction
 from cellgemma_kit.profile import CellProfile
@@ -124,8 +122,12 @@ def _check_counts(matrix: Any, symbols: Sequence[str | None]) -> list[str]:  # n
         bad = ~np.isfinite(dense).all(axis=0) | (dense < 0).any(axis=0)
         positions: list[int] = np.arange(bad.size)[bad].tolist()
         names = tuple(symbols[i] or f"<variable {i}>" for i in positions)
-        reason = "negative or not finite in the counts"
-        raise ProfileValueError(reason, symbols=names)
+        shown = ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")  # noqa: PLR2004
+        message = (
+            f"Expression values are negative or not finite in the counts for "
+            f"{len(names)} gene(s): {shown}"
+        )
+        raise ProfileError(message)
     if values.size and (values != np.floor(values)).any():
         note = (
             "counts=True but the matrix holds non-integer values, which raw counts do not; "
@@ -142,7 +144,15 @@ def _library_target(ctx: DecoderContext, target_sum: float | None, notes: list[s
         control = ctx.control(0)
     except NoBundledControlsError:
         if target_sum is None:
-            raise ProfileTargetUnknownError(ctx.spec.name) from None
+            message = (
+                f"Decoder {ctx.spec.name!r} ships no bundled control cells, so the library size "
+                f"its dataset was normalised to cannot be measured, and guessing one would give "
+                f"confident wrong predictions (the two measurable decoders were normalised to "
+                f"12142 for k562 and 1543 for tahoe, so the usual 10000 would be 1.2x and 6.5x "
+                f"off). Pass target_sum= if you know it, or normalise and log1p the data yourself "
+                f"and pass counts=False"
+            )
+            raise ProfileError(message) from None
     else:
         measured = float(np.expm1(control.expression.astype(np.float64)).sum())
     if target_sum is None:
@@ -206,7 +216,8 @@ def profile_from_anndata(  # noqa: PLR0913
         total = np.asarray(matrix.sum(axis=0), dtype=np.float64).ravel()
         library = float(total.sum())
         if library <= 0:
-            raise ProfileSparseError(expressed=0, required=1)
+            message = "Only 0 genes have expression above zero; at least 1 are required"
+            raise ProfileError(message)
         expression = np.log1p(total / library * _library_target(ctx, target_sum, notes))
     else:
         expression = np.asarray(matrix.mean(axis=0), dtype=np.float64).ravel()
@@ -258,12 +269,12 @@ def predictions_to_anndata(predictions: Sequence[Prediction]) -> "AnnData":
     first = items[0]
     for item in items[1:]:
         if item.genes.fingerprint != first.genes.fingerprint:
-            raise ContextMismatchError(
-                item.provenance.decoder,
-                expected=first.genes.fingerprint,
-                actual=item.genes.fingerprint,
-                what="prediction gene fingerprint",
+            message = (
+                f"Mismatch in prediction gene fingerprint for decoder "
+                f"{item.provenance.decoder!r}: expected {first.genes.fingerprint}, got "
+                f"{item.genes.fingerprint}. The pieces were built from different sources."
             )
+            raise ContextMismatchError(message)
     provenance = [p.provenance for p in items]
     uns: dict[str, Any] = {
         "kit_version": _collapse([v.kit_version for v in provenance]),

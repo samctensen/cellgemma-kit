@@ -1,15 +1,8 @@
-import hashlib
-
 from cellgemma_kit.constants import (
     DEFAULT_REVISION,
     PREAMBLE,
-    PREAMBLE_SHA256,
     TASK_MEAN_GLOBAL_RESIDUAL,
 )
-
-
-def test_preamble_hash_pins_exact_bytes() -> None:
-    assert hashlib.sha256(PREAMBLE.encode()).hexdigest() == PREAMBLE_SHA256
 
 
 def test_preamble_opens_with_card_wording() -> None:

@@ -8,16 +8,10 @@ from typing import Literal
 import numpy as np
 import numpy.typing as npt
 
-from cellgemma_kit.errors import (
-    CellGemmaKitWarning,
-    ProfileCoverageError,
-    ProfileDuplicateGeneError,
-    ProfileScaleError,
-    ProfileShapeError,
-    ProfileSparseError,
-    ProfileValueError,
-)
+from cellgemma_kit.errors import CellGemmaKitWarning, ProfileError
 from cellgemma_kit.genes import GeneIndex, normalize_symbol
+
+_SHOWN_SYMBOLS = 5
 
 ExpressionInput = Sequence[float] | npt.NDArray[np.floating]
 """What a profile accepts as input; the stored attribute is always float32."""
@@ -48,6 +42,13 @@ _USER_WARNING = (
 )
 
 
+def _profile_value_error(reason: str, symbols: tuple[str, ...]) -> ProfileError:
+    shown = ", ".join(symbols[:_SHOWN_SYMBOLS]) + (
+        ", ..." if len(symbols) > _SHOWN_SYMBOLS else ""
+    )
+    return ProfileError(f"Expression values are {reason} for {len(symbols)} gene(s): {shown}")
+
+
 def _validate_values(values: npt.NDArray[np.float64], genes: GeneIndex) -> None:
     bad = ~np.isfinite(values)
     reason = "not finite"
@@ -58,16 +59,24 @@ def _validate_values(values: npt.NDArray[np.float64], genes: GeneIndex) -> None:
         bad = values > _FLOAT32_MAX
         reason = "beyond float32 range"
     if bad.any():
-        raise ProfileValueError(
-            reason, symbols=tuple(genes.symbols[i] for i, flag in enumerate(bad.tolist()) if flag)
-        )
+        symbols = tuple(genes.symbols[i] for i, flag in enumerate(bad.tolist()) if flag)
+        raise _profile_value_error(reason, symbols)
     maximum = float(values.max(initial=0.0))
     if maximum > MAX_LOG1P_EXPRESSION:
-        raise ProfileScaleError(maximum=maximum, ceiling=MAX_LOG1P_EXPRESSION)
+        message = (
+            f"Maximum expression {maximum:g} exceeds {MAX_LOG1P_EXPRESSION:g}: this looks like "
+            f"raw counts or unlogged normalised values. CellGemma expects pseudobulked, "
+            f"library-size-normalised log1p values; apply the same transform as the decoder's "
+            f"dataset first"
+        )
+        raise ProfileError(message)
     required = MIN_EXPRESSED_GENES if len(genes) >= MIN_EXPRESSED_GENES else 1
     expressed = int((values != 0).sum())
     if expressed < required:
-        raise ProfileSparseError(expressed=expressed, required=required)
+        message = (
+            f"Only {expressed} genes have expression above zero; at least {required} are required"
+        )
+        raise ProfileError(message)
 
 
 @dataclass(frozen=True, eq=False, init=False)
@@ -116,9 +125,11 @@ class CellProfile:
             message = f"expression must be a 1-D vector, got {values.ndim} dimensions"
             raise ValueError(message)
         if values.shape[0] != len(genes):
-            raise ProfileShapeError(
-                expression=values.shape[0], expected=len(genes), what="the gene index"
+            message = (
+                f"Expression has {values.shape[0]} values but the gene index has {len(genes)}; "
+                f"they must align"
             )
+            raise ProfileError(message)
         _validate_values(values, genes)
         frozen = values.astype(np.float32)  # always a copy, so the caller's array is not aliased
         frozen.setflags(write=False)
@@ -163,9 +174,11 @@ class CellProfile:
             message = "symbols must be a sequence of gene symbols, not a single str"
             raise TypeError(message)
         if len(expression) != len(symbols):
-            raise ProfileShapeError(
-                expression=len(expression), expected=len(symbols), what="symbols"
+            message = (
+                f"Expression has {len(expression)} values but symbols has {len(symbols)}; "
+                f"they must align"
             )
+            raise ProfileError(message)
         return cls._from_pairs(zip(symbols, expression, strict=True), genes, min_coverage, label)
 
     @classmethod
@@ -185,7 +198,11 @@ class CellProfile:
         for raw, value in pairs:
             symbol = normalize_symbol(raw)
             if symbol in seen:
-                raise ProfileDuplicateGeneError(symbol, raw=(seen[symbol], raw))
+                message = (
+                    f"Profile entries {seen[symbol]!r} and {raw!r} both normalise to {symbol!r}; "
+                    f"refusing to pick one value silently"
+                )
+                raise ProfileError(message)
             seen[symbol] = raw
             position = genes.get(symbol)
             if position is None:
@@ -193,12 +210,15 @@ class CellProfile:
             try:
                 expression[position] = float(value)
             except (TypeError, ValueError, OverflowError):
-                raise ProfileValueError(_NOT_NUMERIC, symbols=(symbol,)) from None
+                raise _profile_value_error(_NOT_NUMERIC, (symbol,)) from None
             supplied += 1
         if len(genes) == 0 or supplied / len(genes) < min_coverage:
-            raise ProfileCoverageError(
-                supplied=supplied, total=len(genes), min_coverage=min_coverage
+            coverage = supplied / len(genes) if len(genes) else 0.0
+            message = (
+                f"Profile supplies {supplied} of the dataset's {len(genes)} genes "
+                f"(coverage {coverage:.3g}); the minimum is {min_coverage:g}"
             )
+            raise ProfileError(message)
         # float64 on purpose: the constructor validates before narrowing, so overflow is caught
         profile = cls.__new__(cls)
         profile._setup(  # noqa: SLF001

@@ -20,12 +20,12 @@ from cellgemma_kit.assets.kg import KGStore
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.errors import (
     CellGemmaKitWarning,
-    ControlIndexError,
     GenerationError,
     MissingKGSentenceError,
     NoBundledControlsError,
     TruncatedOutputError,
     UnknownDecoderError,
+    ValidationError,
 )
 from cellgemma_kit.runners import FakeRunner, RawGeneration, Runner
 
@@ -325,15 +325,16 @@ def test_an_out_of_range_control_index_is_a_per_request_failure_before_generatio
     ]  # fmt: skip
     far, just_past, negative = out[1], out[3], out[4]
     assert isinstance(far, PredictionFailure)
-    assert isinstance(far.error, ControlIndexError)
-    assert (far.error.index, far.error.n_controls, far.error.dataset) == (99, 3, "k562")
+    assert isinstance(far.error, ValidationError)
+    assert "99" in str(far.error)
+    assert "k562" in str(far.error)
     assert far.request is requests[1]
     assert isinstance(just_past, PredictionFailure)
-    assert isinstance(just_past.error, ControlIndexError)
-    assert just_past.error.index == 3
+    assert isinstance(just_past.error, ValidationError)
+    assert "3" in str(just_past.error)
     assert isinstance(negative, PredictionFailure)
-    assert isinstance(negative.error, ControlIndexError)
-    assert negative.error.index == -1
+    assert isinstance(negative.error, ValidationError)
+    assert "-1" in str(negative.error)
     assert len(runner.calls) == 2  # only the two valid requests were ever generated
 
 
@@ -342,7 +343,7 @@ def test_an_out_of_range_control_index_raises_before_generation_by_default(
 ) -> None:
     runner = _SpyRunner([])
     bad = PredictionRequest(GeneKnockdown("MYC"), "k562", control_index=99)
-    with pytest.raises(ControlIndexError):
+    with pytest.raises(ValidationError, match="control_index"):
         CellGemma(runner, source=mini_source).predict_many([_req("MYC"), bad])
     assert runner.generate_calls == 0
 

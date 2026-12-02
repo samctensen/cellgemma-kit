@@ -20,12 +20,7 @@ from cellgemma_kit.errors import (
     CellGemmaKitWarning,
     ContextMismatchError,
     MissingExtraError,
-    ProfileCoverageError,
-    ProfileDuplicateGeneError,
-    ProfileScaleError,
-    ProfileSparseError,
-    ProfileTargetUnknownError,
-    ProfileValueError,
+    ProfileError,
 )
 from cellgemma_kit.prediction import Prediction
 from cellgemma_kit.profile import CellProfile
@@ -127,9 +122,8 @@ def test_the_target_size_is_the_decoders_own_measured_one(mini_ctx: DecoderConte
 def test_a_decoder_without_controls_has_no_knowable_target(bare_ctx: DecoderContext) -> None:
     ctx = bare_ctx
     adata = _adata(np.ones((2, len(ctx.genes)), dtype=np.float32), list(ctx.genes.symbols))
-    with pytest.raises(ProfileTargetUnknownError, match="sciplex") as info:
+    with pytest.raises(ProfileError, match="sciplex") as info:
         profile_from_anndata(adata, ctx, counts=True)
-    assert info.value.decoder == "sciplex"
     # The scale of what a guess would get wrong is in the message: both measured sizes.
     assert "12142" in str(info.value)
     assert "1543" in str(info.value)
@@ -186,14 +180,13 @@ def test_counts_that_are_not_integers_warn_that_they_may_be_normalised_twice(
 def test_negative_counts_are_refused_and_named(mini_ctx: DecoderContext) -> None:
     names = list(mini_ctx.genes.symbols[:3])
     adata = _adata(np.array([[1, -1, 2], [1, 0, 2]], dtype=np.float32), names)
-    with pytest.raises(ProfileValueError) as info:
+    with pytest.raises(ProfileError, match=names[1]):
         profile_from_anndata(adata, mini_ctx, counts=True, min_coverage=0.0)
-    assert info.value.symbols == (names[1],)
 
 
 def test_a_population_with_no_counts_at_all_is_refused(mini_ctx: DecoderContext) -> None:
     adata = _adata(np.zeros((2, 3), dtype=np.float32), list(mini_ctx.genes.symbols[:3]))
-    with pytest.raises(ProfileSparseError):
+    with pytest.raises(ProfileError, match="expression above zero"):
         profile_from_anndata(adata, mini_ctx, counts=True, min_coverage=0.0)
 
 
@@ -213,7 +206,7 @@ def test_counts_false_takes_the_mean_of_the_selected_cells(mini_ctx: DecoderCont
 def test_counts_false_does_not_normalise_but_still_range_checks(mini_ctx: DecoderContext) -> None:
     # Raw counts declared as already-normalised: the profile's ceiling catches it.
     adata = _adata(np.array([[100.0, 3.0]], dtype=np.float32), list(mini_ctx.genes.symbols[:2]))
-    with pytest.raises(ProfileScaleError):
+    with pytest.raises(ProfileError, match="exceeds"):
         profile_from_anndata(adata, mini_ctx, counts=False, min_coverage=0.0)
 
 
@@ -321,7 +314,7 @@ def test_gene_symbols_column_is_honoured(
 def test_without_gene_symbols_ensembl_style_names_match_nothing(
     tiny_adata_with_ids: AData, mini_ctx: DecoderContext
 ) -> None:
-    with pytest.raises(ProfileCoverageError):
+    with pytest.raises(ProfileError, match="coverage"):
         profile_from_anndata(tiny_adata_with_ids, mini_ctx, counts=True)
 
 
@@ -377,7 +370,7 @@ def test_variable_order_does_not_matter(tiny_adata: AData, mini_ctx: DecoderCont
 def test_symbols_that_collide_after_normalisation_are_refused(mini_ctx: DecoderContext) -> None:
     gapdh = mini_ctx.genes.symbols[0]
     adata = _adata(np.ones((1, 2), dtype=np.float32), [gapdh, gapdh.lower()])
-    with pytest.raises(ProfileDuplicateGeneError):
+    with pytest.raises(ProfileError, match="normalise to"):
         profile_from_anndata(adata, mini_ctx, counts=True, min_coverage=0.0)
 
 
@@ -385,9 +378,8 @@ def test_default_coverage_rejects_a_panel_the_data_barely_overlaps(
     mini_ctx: DecoderContext,
 ) -> None:
     adata = _adata(np.ones((1, 3), dtype=np.float32), list(mini_ctx.genes.symbols[:3]))
-    with pytest.raises(ProfileCoverageError) as info:
+    with pytest.raises(ProfileError, match=r"minimum is 0\.8"):
         profile_from_anndata(adata, mini_ctx, counts=True)
-    assert info.value.min_coverage == 0.8
 
 
 def test_label_is_carried_onto_the_profile(tiny_adata: AData, mini_ctx: DecoderContext) -> None:
@@ -541,10 +533,11 @@ def test_predictions_spanning_two_gene_fingerprints_raise(
     mixed_predictions: list[Prediction],
 ) -> None:
     assert mixed_predictions[0].genes.fingerprint != mixed_predictions[1].genes.fingerprint
-    with pytest.raises(ContextMismatchError) as info:
+    with pytest.raises(
+        ContextMismatchError,
+        match=rf"{mixed_predictions[0].genes.fingerprint}.*{mixed_predictions[1].genes.fingerprint}",
+    ):
         predictions_to_anndata(mixed_predictions)
-    assert info.value.expected == mixed_predictions[0].genes.fingerprint
-    assert info.value.actual == mixed_predictions[1].genes.fingerprint
 
 
 def test_building_the_result_emits_no_warning_of_its_own(

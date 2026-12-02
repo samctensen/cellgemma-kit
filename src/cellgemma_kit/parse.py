@@ -23,7 +23,6 @@ from typing import Final, Literal, get_args
 
 from cellgemma_kit.errors import (
     CellGemmaKitWarning,
-    InvalidFinishReasonError,
     OutputError,
     SuspiciousOutputError,
     TruncatedOutputError,
@@ -146,7 +145,12 @@ def parse_response(
     returned with its full report.
     """
     if finish_reason not in _FINISH_REASONS:
-        raise InvalidFinishReasonError(finish_reason, accepted=_FINISH_REASONS)
+        message = (
+            f"Unrecognised finish reason {finish_reason!r}; expected one of "
+            f"{', '.join(_FINISH_REASONS)}. Map the runner's value onto one of these "
+            f"rather than guessing which it meant"
+        )
+        raise OutputError(message)
 
     tokens = text.split()
     calls: list[GeneCall] = []

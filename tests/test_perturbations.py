@@ -3,11 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from cellgemma_kit.errors import (
-    EmptyGeneSymbolError,
-    InternalWhitespaceError,
-    PerturbationFormatError,
-)
+from cellgemma_kit.errors import PerturbationFormatError, ValidationError
 from cellgemma_kit.perturbations import (
     Clinical,
     Combination,
@@ -184,9 +180,9 @@ def test_gene_fields_are_stored_normalised(cls: type) -> None:
 
 @pytest.mark.parametrize("cls", [GeneKnockdown, GeneActivation, Cytokine])
 def test_gene_fields_reject_blank_and_internal_whitespace(cls: type) -> None:
-    with pytest.raises(EmptyGeneSymbolError):
+    with pytest.raises(ValidationError, match="empty"):
         cls("  ")
-    with pytest.raises(InternalWhitespaceError):
+    with pytest.raises(ValidationError, match="whitespace"):
         cls("MY C")
 
 

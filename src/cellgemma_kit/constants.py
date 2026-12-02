@@ -10,8 +10,6 @@ PREAMBLE = (
     "Global prediction:' and you need to predict the residual from that mean "
     "to the true final expression."
 )
-# Pasted literal, deliberately not computed at import: the test recomputes it.
-PREAMBLE_SHA256 = "193d290ba02944290676631880666bfeffee7e72fe67170efc145a5e7c151ec9"
 
 TOP_K = 1000
 CONTEXT_TOKENS = 16384

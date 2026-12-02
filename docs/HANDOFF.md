@@ -1,9 +1,9 @@
 # cellgemma-kit — handoff
 
-**State:** branch `feat/kit-v1`, 81 commits ahead of `main`, open as
+**State:** branch `feat/kit-v1`, open as
 [samctensen/cellgemma-kit#1](https://github.com/samctensen/cellgemma-kit/pull/1). Not merged,
-not published to PyPI. 904 offline tests + 22 network tests passing; `ruff check .` clean under
-`select = ["ALL"]`; `pyright` clean under strict. ~4,300 lines of source, ~7,900 of tests.
+not published to PyPI. 879 offline tests + 22 network tests; `ruff check .` clean under
+`select = ["ALL"]`; `pyright` clean under strict. ~4,050 lines of source, ~7,660 of tests.
 
 ---
 
@@ -31,8 +31,8 @@ to prevent, and it explains nearly every design choice that would otherwise look
 - `DecoderContext` binds a gene list, a decoder and a mean-shift vector together, and refuses to
   pair pieces from different datasets — checked by *provenance*, not by shape, because `hepg2`,
   `jurkat`, `k562` and `rpe1` all carry exactly 18,238 genes and length cannot tell them apart.
-- `Prompt` carries a seal over its own contents, so `dataclasses.replace` cannot quietly edit a
-  built prompt.
+- `Prompt` is a frozen dataclass produced by `build_prompt`, which validates perturbation text
+  against reserved prompt markers before assembly.
 - `decode` builds its own `Provenance` and takes no `provenance` argument, so a caller cannot
   misreport a field the function already knows.
 - `parse_response` takes a required `finish_reason`, with no default: a truncated ranking is not
@@ -47,7 +47,7 @@ to prevent, and it explains nearly every design choice that would otherwise look
 
 | Module | Lines | What it owns |
 |---|---|---|
-| `prompt.py` | 357 | Prompt assembly, the chat wrapper, the seal |
+| `prompt.py` | 262 | Prompt assembly and chat wrapper |
 | `perturbations.py` | 243 | The seven perturbation types and their rendering |
 | `parse.py` | 214 | `+GENE`/`-GENE` parsing, `RankedResponse`, `ParseReport` |
 | `decoder.py` | 359 | NumPy stage 2, `featurize`, `decode` |
@@ -57,9 +57,9 @@ to prevent, and it explains nearly every design choice that would otherwise look
 | `profile.py` | 207 | `CellProfile` and its validation |
 | `pipeline.py` | 172 | `CellGemma`, validate-all-before-generate, `predict_many` |
 | `runners/http.py` | 371 | `OpenAICompatRunner` — vLLM/SGLang/llama.cpp |
-| `runners/transformers.py` | 220 | `TransformersRunner` — the local reference path |
+| `runners/transformers.py` | 259 | `TransformersRunner` — the local reference path |
 | `anndata.py` | 298 | Pseudobulk in, `AnnData` out |
-| `errors.py` | 503 | The error hierarchy; messages explain *why*, not just *what* |
+| `errors.py` | 207 | The error hierarchy; messages explain *why*, not just *what* |
 
 Public surface is 28 re-exported names. Runners and the AnnData adapter are **not** re-exported —
 `import cellgemma_kit` must not pull in torch, transformers, httpx2 or anndata, and a subprocess
@@ -125,28 +125,25 @@ Four things that run established:
 
 **A defect in our own defaults, found by that run:** `device_map="auto"` on a 24 GB Mac silently
 disk-offloads part of the model (`devices={'mps:0', 'meta'}`) and then produces **zero tokens in
-five minutes**. `device_map="mps"` fits and runs. A Mac user following the README quickstart
-verbatim would conclude the library had hung. Not yet fixed; see §7.
+five minutes**. `device_map="mps"` fits and runs. **Fixed:** `TransformersRunner` now emits a
+`CellGemmaKitWarning` when disk/meta offload is detected, and `README.md` instructs Mac users to
+pass `device_map="mps"`.
 
 ## 7. Open work, in priority order
 
-1. **Warn on silent disk-offload.** `TransformersRunner` should notice `meta` parameters after
-   load and say so, and the README should tell Mac users to pass `device_map="mps"`. This is a
-   live usability bug.
-2. **Write the GPU stress harness** (plan task 19). The `gpu` marker is registered and no test
-   uses it. It should cover: the served runner's preflight against real vLLM, greedy parity
-   between the two runners on identical prompts, `predict_many` at a few hundred requests for
-   ordering and slot alignment, concurrency bounds actually being *reached*, and all 13 decoders
-   predicting. Write it before renting hardware so the rented hour is spent running, not authoring.
-3. **Run it.** The model is 15.46 GB bf16, so a 24 GB card (L40S, A10, 4090) suffices — no A100
-   needed. Fills in the empty table at the end of `docs/support-matrix.md`.
-4. **x86 CI.** The offline and network tiers both run on a standard GitHub runner, which closes
+1. **Write the stress harness** (local real-socket mock benchmark + cloud GPU harness, plan task
+   19). The `gpu` marker is registered and no test uses it yet. It should cover: the served
+   runner's preflight against real vLLM, greedy parity between the two runners on identical
+   prompts, `predict_many` at a few hundred requests for ordering and slot alignment, concurrency
+   bounds actually being *reached*, and all 13 decoders predicting. Write it before renting
+   hardware so the rented time is spent running, not authoring.
+2. **Run it on a cloud GPU.** The model is 15.46 GB bf16, so a 24 GB card suffices for smoke tests,
+   while a 48 GB L40S / A100 gives KV-cache headroom for real concurrency stress testing. Fills in
+   the empty table at the end of `docs/support-matrix.md`.
+3. **x86 CI.** The offline and network tiers both run on a standard GitHub runner, which closes
    the arm64-only gap for free. No GPU involved. There is no `.github/` yet.
-5. **Publish decisions**: the package is not on PyPI, `MissingExtraError` tells users to
-   `pip install 'cellgemma-kit[x]'` which will only be true after publishing, and the LICENSE's
-   copyright appendix is an unfilled placeholder.
-6. **Deferred minors** are listed in the final review; the ones judged "leave" have reasons
-   recorded with them.
+4. **Publish decisions**: the package is not on PyPI and the LICENSE's copyright appendix is an
+   unfilled placeholder.
 
 ## 8. How to work on it
 

@@ -69,6 +69,7 @@ class KGStore:
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
+        self._cache: dict[str, str] = {}
 
     @classmethod
     def open(cls, source: AssetSource) -> Self:
@@ -86,11 +87,16 @@ class KGStore:
         never returns the bare symbol: the prompt would then be one the model never saw.
         """
         symbol = _fold(gene)
+        cached = self._cache.get(symbol)
+        if cached is not None:
+            return cached
         with closing(self._connect()) as conn:
             row = conn.execute("SELECT sentence FROM kg WHERE symbol = ?", (symbol,)).fetchone()
         if row is None:
             raise MissingKGSentenceError(symbol)
-        return str(row[0])
+        result = str(row[0])
+        self._cache[symbol] = result
+        return result
 
     def __contains__(self, gene: object) -> bool:
         if not isinstance(gene, str):

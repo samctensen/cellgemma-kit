@@ -150,3 +150,17 @@ def test_open_writes_a_manifest(mini_source: LocalDirSource) -> None:
     KGStore.open(mini_source)
     manifest = json.loads((cache_dir(mini_source) / "manifest.json").read_text())
     assert "kg_sentences.json" in manifest["sources"]
+
+
+def test_repeated_sentence_lookup_uses_cache(
+    mini_source: LocalDirSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kg = KGStore.open(mini_source)
+    first = kg.sentence("MYC")
+
+    def boom() -> sqlite3.Connection:
+        pytest.fail("cache miss on repeated lookup")
+
+    monkeypatch.setattr(kg, "_connect", boom)
+    assert kg.sentence("myc") == first
+

@@ -3,7 +3,7 @@ from collections.abc import Sequence
 
 import pytest
 
-from cellgemma_kit.errors import InvalidFinishReasonError
+from cellgemma_kit.errors import OutputError
 from cellgemma_kit.runners import (
     FakeRunner,
     GenerationConfig,
@@ -107,10 +107,10 @@ def test_raw_generation_accepts_both_known_finish_reasons() -> None:
 
 
 def test_raw_generation_refuses_an_unrecognised_finish_reason() -> None:
-    with pytest.raises(InvalidFinishReasonError, match="Length"):
+    with pytest.raises(OutputError, match="Length"):
         RawGeneration("+A", "Length", 1, 1)  # type: ignore[arg-type]
 
 
 def test_replace_cannot_smuggle_in_a_bad_finish_reason() -> None:
-    with pytest.raises(InvalidFinishReasonError):
+    with pytest.raises(OutputError):
         dataclasses.replace(_gen(), finish_reason="eos")  # type: ignore[arg-type]

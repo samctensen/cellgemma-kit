@@ -2,12 +2,7 @@ import dataclasses
 
 import pytest
 
-from cellgemma_kit.errors import (
-    EmptyGeneSymbolError,
-    InternalWhitespaceError,
-    UnknownGeneError,
-    ValidationError,
-)
+from cellgemma_kit.errors import UnknownGeneError, ValidationError
 from cellgemma_kit.genes import GeneIndex, normalize_symbol
 
 
@@ -71,16 +66,16 @@ def test_fingerprint_does_not_confuse_boundaries() -> None:
 
 @pytest.mark.parametrize("bad", ["A B", "A\nB", "A\tB", " A  B "])
 def test_internal_whitespace_is_rejected(bad: str) -> None:
-    with pytest.raises(InternalWhitespaceError):
+    with pytest.raises(ValidationError, match="whitespace"):
         normalize_symbol(bad)
     with pytest.raises(ValidationError):
         GeneIndex.from_symbols(["TP53", bad])
-    with pytest.raises(InternalWhitespaceError):
+    with pytest.raises(ValidationError, match="whitespace"):
         GeneIndex((bad,))
 
 
 def test_newline_symbol_cannot_alias_two_genes() -> None:
-    with pytest.raises(InternalWhitespaceError):
+    with pytest.raises(ValidationError, match="whitespace"):
         GeneIndex(("A\nB",))
 
 
@@ -110,7 +105,7 @@ def test_large_index_lookup() -> None:
 
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
 def test_blank_symbols_are_rejected(blank: str) -> None:
-    with pytest.raises(EmptyGeneSymbolError):
+    with pytest.raises(ValidationError, match="empty"):
         normalize_symbol(blank)
     with pytest.raises(ValidationError):
         GeneIndex.from_symbols(["TP53", blank])
