@@ -126,12 +126,36 @@ class DecoderShapeError(ValidationError):
 
 
 class DecoderInputValueError(ValidationError):
-    """Decoder inputs hold NaN or infinity, which no weights can turn into a meaningful value."""
+    """Decoder inputs hold values no weights can turn into a meaningful result."""
 
-    def __init__(self, what: str, *, count: int) -> None:
+    def __init__(self, what: str, *, count: int, reason: str = "not finite") -> None:
         self.what = what
         self.count = count
-        super().__init__(f"Decoder {what} holds {count} value(s) that are not finite")
+        self.reason = reason
+        super().__init__(f"Decoder {what} holds {count} value(s) that are {reason}")
+
+
+class DecoderNumericError(ValidationError):
+    """The decoder's arithmetic went non-finite on finite inputs (float32 overflow).
+
+    The card's transform would propagate NaN or infinity; this refuses instead, because a
+    non-finite row that is silently masked becomes a plausible-looking number.
+    """
+
+    def __init__(self, stage: str, *, count: int) -> None:
+        self.stage = stage
+        self.count = count
+        super().__init__(f"Decoder {stage} has {count} non-finite value(s) from finite inputs")
+
+
+class DecoderWeightValueError(AssetSchemaError):
+    """A decoder checkpoint tensor holds NaN, infinity, or an impossible value."""
+
+    def __init__(self, tensor: str, *, source: str, reason: str) -> None:
+        self.tensor = tensor
+        self.source = source
+        self.reason = reason
+        super().__init__(f"{source}: tensor {tensor!r} is {reason}; the file may be corrupt")
 
 
 class DecoderModalityError(ValidationError):

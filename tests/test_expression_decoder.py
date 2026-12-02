@@ -9,7 +9,9 @@ from cellgemma_kit.decoder import DecoderConfig, ExpressionDecoder, load_file
 from cellgemma_kit.errors import (
     AssetSchemaError,
     DecoderInputValueError,
+    DecoderNumericError,
     DecoderShapeError,
+    DecoderWeightValueError,
     ValidationError,
 )
 
@@ -40,7 +42,7 @@ def test_parity_goldens_exercise_both_output_branches(decoder: ExpressionDecoder
     out = decoder(feats, ctrl)
     assert out.std() > 1e-4  # not a constant output
     assert (out > 1e-3).any()
-    assert (out < 1e-3).any()
+    assert (out < 0).any()  # the negative branch, not just a small positive logit
 
 
 def test_config_matches_the_checkpoint() -> None:
@@ -190,7 +192,7 @@ def test_large_positive_logit_with_large_control_returns_the_logit() -> None:
 def test_non_finite_result_raises_instead_of_returning_garbage() -> None:
     # Only reachable with a negative control, which no log1p expression has; the guard exists so
     # that if it ever happens the caller hears about it.
-    with pytest.raises(FloatingPointError, match="non-finite"):
+    with pytest.raises(DecoderNumericError, match="output"):
         ExpressionDecoder.output_transform(
             np.array([-500.0], np.float32), np.array([-5.0], np.float32)
         )
@@ -201,3 +203,40 @@ def test_decoder_call_emits_no_numpy_warnings_on_extreme_inputs(decoder: Express
         warnings.simplefilter("error")
         for value in (-1e30, 1e30):
             decoder(np.full((2, 12), value, np.float32), np.array([0.0, 15.0], np.float32))
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+def test_non_finite_logit_raises_rather_than_collapsing_to_epsilon(bad: float) -> None:
+    # NaN fails x>0, x>=0 and x<=0 alike; without the guard it comes out as exactly 1e-6.
+    with pytest.raises(DecoderNumericError, match="logits"):
+        ExpressionDecoder.output_transform(np.array([bad], np.float32), np.ones(1, np.float32))
+
+
+def test_negative_control_is_refused(decoder: ExpressionDecoder) -> None:
+    with pytest.raises(DecoderInputValueError, match="negative") as info:
+        decoder(np.zeros((2, 12), np.float32), np.array([1.0, -0.01], np.float32))
+    assert info.value.what == "control"
+    assert info.value.count == 1
+
+
+def test_overflow_from_huge_finite_features_is_a_library_error(decoder: ExpressionDecoder) -> None:
+    with pytest.raises(DecoderNumericError):
+        decoder(np.full((1, 12), 3e38, np.float32), np.ones(1, np.float32))
+
+
+@pytest.mark.parametrize("tensor", ["mlp.1.weight", "mlp.7.bias", "mlp.0.running_mean"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_non_finite_weights_are_refused_at_load(tensor: str, bad: float) -> None:
+    weights = load_file(WEIGHTS)
+    weights[tensor] = weights[tensor].copy()
+    weights[tensor].flat[0] = bad
+    with pytest.raises(DecoderWeightValueError, match=r"not finite"):
+        ExpressionDecoder(DecoderConfig(12, (32, 32, 32)), weights)
+
+
+def test_negative_running_variance_is_refused_at_load() -> None:
+    weights = load_file(WEIGHTS)
+    weights["mlp.0.running_var"] = weights["mlp.0.running_var"].copy()
+    weights["mlp.0.running_var"][2] = -1.0
+    with pytest.raises(DecoderWeightValueError, match="negative"):
+        ExpressionDecoder(DecoderConfig(12, (32, 32, 32)), weights)

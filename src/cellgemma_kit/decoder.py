@@ -19,7 +19,9 @@ from cellgemma_kit.errors import (
     AssetNotFoundError,
     AssetSchemaError,
     DecoderInputValueError,
+    DecoderNumericError,
     DecoderShapeError,
+    DecoderWeightValueError,
 )
 
 Float32Array = npt.NDArray[np.float32]
@@ -96,6 +98,8 @@ def _require(
     if tensor.shape != shape:
         message = f"{source}: tensor {name!r} has shape {tensor.shape}, expected {shape}"
         raise AssetSchemaError(message)
+    if not bool(np.isfinite(tensor).all()):
+        raise DecoderWeightValueError(name, source=source, reason="not finite")
     return tensor.astype(np.float32, copy=False)
 
 
@@ -112,6 +116,9 @@ class ExpressionDecoder:
         self._config = config
         width = config.input_dim + 1  # the control value is concatenated onto the features
         bn = {f: _require(weights, f"mlp.0.{f}", (width,), source) for f in _BN_FIELDS}
+        if bool((bn["running_var"] < 0).any()):
+            tensor = "mlp.0.running_var"
+            raise DecoderWeightValueError(tensor, source=source, reason="negative")
         for field in _BN_FIELDS:
             alias = weights.get(f"bn0.{field}")
             if alias is not None and (
@@ -160,11 +167,13 @@ class ExpressionDecoder:
         h = np.empty((feats.shape[0], feats.shape[1] + 1), dtype=np.float32)
         h[:, :-1] = feats
         h[:, -1] = ctrl
-        h = h * self._bn_scale + self._bn_shift
-        *hidden, last = self._layers
-        for weight, bias in hidden:
-            h = np.maximum(h @ weight.T + bias, np.float32(0.0))
-        x = (h @ last[0].T + last[1])[:, 0]
+        # Overflow in float32 is reported by output_transform's finite check, not by a warning.
+        with np.errstate(over="ignore", invalid="ignore"):
+            h = h * self._bn_scale + self._bn_shift
+            *hidden, last = self._layers
+            for weight, bias in hidden:
+                h = np.maximum(h @ weight.T + bias, np.float32(0.0))
+            x = (h @ last[0].T + last[1])[:, 0]
         return self.output_transform(x, ctrl)
 
     def _checked(self, features: Float32Array, control: Float32Array) -> Float32Array:
@@ -184,11 +193,22 @@ class ExpressionDecoder:
             bad = _count_non_finite(array)
             if bad:
                 raise DecoderInputValueError(what, count=bad)
+        negative = int((ctrl < 0).sum())
+        if negative:
+            # The card's transform is only meaningful for control >= 0 (log1p expression).
+            what = "control"
+            raise DecoderInputValueError(what, count=negative, reason="negative")
         return feats
 
     @staticmethod
     def output_transform(x: Float32Array, control: Float32Array) -> Float32Array:
         """The card's ELU-like output: ``x`` where positive, else a control-scaled exponential."""
+        # NaN fails every comparison below and would be skipped by the masks, coming out as a
+        # plausible 1e-6; the card computes every row and returns NaN. We raise instead.
+        bad_logits = _count_non_finite(x)
+        if bad_logits:
+            stage = "logits"
+            raise DecoderNumericError(stage, count=bad_logits)
         ctrl_safe = control + _OUT_EPS
         nonneg = x >= 0
         ctrl_safe[nonneg] = control[nonneg] - _OUT_EPS
@@ -204,6 +224,6 @@ class ExpressionDecoder:
         out = neg_delta + _OUT_EPS
         bad = _count_non_finite(out)
         if bad:
-            message = f"decoder produced {bad} non-finite value(s) from finite inputs"
-            raise FloatingPointError(message)
+            stage = "output"
+            raise DecoderNumericError(stage, count=bad)
         return out
