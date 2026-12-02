@@ -412,10 +412,14 @@ class RawGeneration:
     prompt_tokens: int | None
     completion_tokens: int | None
 
+@runtime_checkable
 class Runner(Protocol):
     name: str
-    validated: bool          # documented default True; see below
     def generate(self, wrapped_prompts: Sequence[str], config: GenerationConfig) -> list[RawGeneration]: ...
+
+@runtime_checkable
+class ValidatedRunner(Runner, Protocol):
+    validated: bool
 ```
 
 `validated` says whether this runner has proved the server will see the prompt bytes
@@ -425,10 +429,15 @@ when constructed with `preflight=False`, because nothing then checks those guara
 flows to `Provenance.prompt_validated`, so a prediction made against an unverified server
 is marked as one.
 
-It is an *optional* protocol member: `CellGemma` reads it as
-`getattr(runner, "validated", True)`, so a third-party runner that predates this field
-still works and is assumed validated. Being structural rather than nominal, a Protocol
-cannot supply a default — hence the `getattr`, not a base class.
+**`Runner` is the admission contract and `ValidatedRunner` is a narrowing query, never
+the gate.** An earlier draft of this document put `validated` on `Runner` itself and
+called it an "optional member, read with `getattr`". That is a contradiction: a
+`runtime_checkable` Protocol's `isinstance` checks attribute presence, and a static
+`Runner` annotation requires every declared member, so a third-party runner carrying only
+`name` and `generate` would be rejected both ways — exactly the runner the `getattr` was
+meant to admit. Two protocols say the real thing: everything must be a `Runner`, and a
+runner *may also* report its validation state. `CellGemma` still reads
+`getattr(runner, "validated", True)`, so an unannotated runner is assumed validated.
 
 ```python
 # pipeline.py
