@@ -47,6 +47,7 @@ class FakeServer:
         completion_status: int = 200,
         completion_body: object = None,
         tokenize_body: object = None,
+        models_text: str | None = None,
     ) -> None:
         self.served_model = served_model
         self.canary_tokens = canary_tokens
@@ -64,6 +65,7 @@ class FakeServer:
         self.completion_status = completion_status
         self.completion_body = completion_body
         self.tokenize_body = tokenize_body
+        self.models_text = models_text
         self.requests: list[httpx2.Request] = []
         self.attempts = 0
         self._base = 0
@@ -123,7 +125,7 @@ class FakeServer:
         self.requests.append(request)
         path = request.url.path
         if path.endswith("/models"):
-            return httpx2.Response(200, json={"data": [{"id": self.served_model}]})
+            return self._models()
         if path.endswith("/tokenize"):
             if self.tokenize_status != 200:
                 return httpx2.Response(self.tokenize_status, json={"detail": "Not Found"})
@@ -134,6 +136,11 @@ class FakeServer:
         if path.endswith("/completions"):
             return self._completion(request)
         return httpx2.Response(404)
+
+    def _models(self) -> httpx2.Response:
+        if self.models_text is not None:
+            return httpx2.Response(200, text=self.models_text)
+        return httpx2.Response(200, json={"data": [{"id": self.served_model}]})
 
     def _completion(self, request: httpx2.Request) -> httpx2.Response:
         self.attempts += 1
@@ -333,6 +340,21 @@ def test_preflight_fails_closed_when_the_server_reports_no_usage() -> None:
         make(FakeServer(omit_usage=True))
 
 
+def test_preflight_wraps_a_200_that_is_not_json() -> None:
+    with pytest.raises(RunnerPreflightError, match="did not return JSON"):
+        make(FakeServer(models_text="<html>proxy</html>"))
+
+
+def test_the_preflight_probe_asks_for_exactly_one_token() -> None:
+    server = FakeServer()
+    make(server)
+    (probe,) = server.completion_bodies()
+    assert probe["max_tokens"] == 1
+    assert probe["prompt"] == "<bos><|turn>user\n+TP53 -MYC<turn|>\n<|turn>model\n"
+    assert probe["stop"] == ["<turn|>"]
+    assert probe["add_special_tokens"] is False
+
+
 def test_preflight_wraps_a_transport_failure() -> None:
     def refuse(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError(REFUSED, request=request)
@@ -389,8 +411,9 @@ def test_unvalidated_runner_cannot_count_and_checks_only_max_new_tokens() -> Non
 # --- retries ------------------------------------------------------------------------------
 
 
-def test_retries_on_5xx_but_not_on_a_200() -> None:
-    flaky = FakeServer()
+@pytest.mark.parametrize("status", [500, 503, 599])
+def test_retries_on_every_5xx_but_not_on_a_200(status: int) -> None:
+    flaky = FakeServer(fail_status=status)
     runner = make(flaky)
     flaky.fail_completions = 1
     runner.generate(["<bos>x"], GenerationConfig())
@@ -433,11 +456,12 @@ def test_zero_retries_means_one_attempt() -> None:
     assert server.generation_attempts == 1
 
 
-def test_a_4xx_is_not_retried_and_is_not_retryable() -> None:
+@pytest.mark.parametrize("status", [400, 429, 499])
+def test_a_4xx_is_not_retried_and_is_not_retryable(status: int) -> None:
     server = FakeServer()
     runner = make(server)
-    server.completion_status = 400
-    with pytest.raises(GenerationError, match="answered 400") as caught:
+    server.completion_status = status
+    with pytest.raises(GenerationError, match=f"answered {status}") as caught:
         runner.generate(["<bos>x"], GenerationConfig())
     assert server.generation_attempts == 1
     assert caught.value.retryable is False
@@ -474,6 +498,23 @@ def test_a_200_without_a_usable_choice_is_a_generation_error(body: object) -> No
     runner = make(server)
     server.completion_body = body
     with pytest.raises(GenerationError, match="no choices"):
+        runner.generate(["<bos>x"], GenerationConfig())
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"choices": [{"finish_reason": "stop"}]},
+        {"choices": [{"text": None, "finish_reason": "stop"}]},
+    ],
+)
+def test_a_choice_without_text_is_a_generation_error_not_an_empty_generation(
+    body: object,
+) -> None:
+    server = FakeServer()
+    runner = make(server)
+    server.completion_body = body
+    with pytest.raises(GenerationError, match="no text"):
         runner.generate(["<bos>x"], GenerationConfig())
 
 
@@ -562,6 +603,11 @@ def test_timeout_s_reaches_both_the_preflight_and_the_generation_client() -> Non
 def test_max_concurrency_must_be_positive() -> None:
     with pytest.raises(ValueError, match="max_concurrency"):
         OpenAICompatRunner(BASE, model="m", preflight=False, max_concurrency=0)
+
+
+def test_an_empty_api_key_is_refused_not_sent_as_an_empty_bearer() -> None:
+    with pytest.raises(ValueError, match="api_key"):
+        OpenAICompatRunner(BASE, model="m", preflight=False, api_key="")
 
 
 def test_max_retries_must_not_be_negative() -> None:

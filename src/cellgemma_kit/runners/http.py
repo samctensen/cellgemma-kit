@@ -118,6 +118,9 @@ class OpenAICompatRunner:
         if max_concurrency < 1:
             msg = f"max_concurrency must be at least 1, got {max_concurrency}"
             raise ValueError(msg)
+        if api_key == "":
+            msg = "api_key must not be empty; pass None for an unauthenticated server"
+            raise ValueError(msg)
         if max_retries < 0:
             msg = f"max_retries must not be negative, got {max_retries}"
             raise ValueError(msg)
@@ -318,9 +321,13 @@ class OpenAICompatRunner:
             msg = "completions response has no choices"
             raise GenerationError(msg, retryable=False)
         choice = _obj(cast("list[object]", choices)[0])
+        text = choice.get("text")
+        if not isinstance(text, str):
+            msg = "completions response choice has no text"
+            raise GenerationError(msg, retryable=False)
         usage = _obj(_obj(payload).get("usage"))
         return RawGeneration(
-            text=choice.get("text", ""),
+            text=text,
             # RawGeneration validates the value; the cast only satisfies the type checker.
             finish_reason=cast("FinishReason", choice.get("finish_reason")),
             prompt_tokens=usage.get("prompt_tokens"),
