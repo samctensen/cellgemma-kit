@@ -410,6 +410,7 @@ class Prediction:
     response: RankedResponse
     prompt: Prompt
     provenance: Provenance
+    tag: str | None                        # echoed from PredictionRequest.tag; None from predict()
     def top(self, n: int = 20, *, by: Literal["lfc", "rank"] = "lfc") -> list[tuple[str, float]]: ...
     def to_dict(self, *, arrays: bool = True) -> dict[str, Any]: ...      # JSON-safe, for queues
 ```
