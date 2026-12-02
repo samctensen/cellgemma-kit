@@ -570,6 +570,23 @@ def test_prompt_cannot_have_its_cell_provenance_edited(
         replace(real, cell=edited)
 
 
+def test_prompt_cannot_have_only_its_cell_expression_edited(mini_ctx: DecoderContext) -> None:
+    # Same genes, origin, coverage and label: only the numbers differ, so only the seal's
+    # expression component can notice.
+    real = build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx)
+    changed = real.cell.expression + np.float32(1.0)
+    edited = replace(real.cell, expression=changed)
+    assert (edited.genes, edited.origin, edited.coverage, edited.label) == (
+        real.cell.genes,
+        real.cell.origin,
+        real.cell.coverage,
+        real.cell.label,
+    )
+    assert (edited.expression != real.cell.expression).all()
+    with pytest.raises(TypeError, match="build_prompt"):
+        replace(real, cell=edited)
+
+
 def test_an_unchanged_copy_of_a_prompt_is_allowed(mini_ctx: DecoderContext) -> None:
     real = build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx)
     assert replace(real).body == real.body
