@@ -20,6 +20,7 @@ from cellgemma_kit.errors import (
     DecoderModalityError,
     MissingKGSentenceError,
     ProfileShapeError,
+    ProfileSparseError,
     PromptStructureError,
 )
 from cellgemma_kit.genes import GeneIndex
@@ -660,8 +661,33 @@ def test_a_lowercase_gene_in_a_ranked_line_is_caught(
 def test_an_empty_ranked_line_is_caught(
     mini_ctx: DecoderContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(prompt_module, "ranked_gene_sentence", _ranking("", 0))
+    monkeypatch.setattr(prompt_module, "ranked_gene_sentence", _ranking("", 1))
     with pytest.raises(PromptStructureError, match="1 to"):
+        build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx)
+
+
+def test_a_cell_or_baseline_with_nothing_expressed_is_the_callers_error(
+    mini_ctx: DecoderContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prompt_module, "ranked_gene_sentence", _ranking("", 0))
+    with pytest.raises(ProfileSparseError):
+        build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx)
+
+
+def test_swapped_gene_lines_are_caught_by_the_final_equality_guard(
+    mini_ctx: DecoderContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Label order intact and both lines well-formed: only the line-equality check can see it.
+    def swapped(perturbation_text: str, source_line: str, baseline_line: str) -> str:
+        return (
+            f"{PREAMBLE}\n\n{perturbation_text}\n\n"
+            f"Source: {baseline_line}\n\n"
+            f"Mean Global prediction: {source_line}\n"
+            "Target: "
+        )
+
+    monkeypatch.setattr(prompt_module, "_assemble", swapped)
+    with pytest.raises(PromptStructureError, match="equal to the ones assembled"):
         build_prompt(mini_ctx.control(0), GeneKnockdown("MYC"), mini_ctx)
 
 

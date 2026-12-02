@@ -22,6 +22,7 @@ from cellgemma_kit.errors import (
     CellGemmaKitWarning,
     DecoderModalityError,
     ProfileShapeError,
+    ProfileSparseError,
     PromptStructureError,
 )
 from cellgemma_kit.genes import GeneIndex
@@ -319,6 +320,9 @@ def build_prompt(
     perturbation_text = render_perturbation(perturbation, kg=lookup)
     source_line, n_source = ranked_gene_sentence(cell.expression, ctx.genes)
     baseline_line, n_baseline = ranked_gene_sentence(baseline, ctx.genes)
+    for expressed in (n_source, n_baseline):
+        if expressed == 0:  # caller's data, not a kit bug: nothing to put on a Source/baseline line
+            raise ProfileSparseError(expressed=0, required=1)
     body = _assemble(perturbation_text, source_line, baseline_line)
     parsed_source, parsed_baseline = _check_structure(body, perturbation_text, ctx)
     if parsed_source != source_line or parsed_baseline != baseline_line:
