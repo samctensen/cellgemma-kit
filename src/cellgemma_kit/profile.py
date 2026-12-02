@@ -2,8 +2,8 @@
 
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import InitVar, dataclass
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -19,6 +19,9 @@ from cellgemma_kit.errors import (
 )
 from cellgemma_kit.genes import GeneIndex, normalize_symbol
 
+ExpressionInput = Sequence[float] | npt.NDArray[np.floating]
+"""What a profile accepts as input; the stored attribute is always float32."""
+
 Origin = Literal["bundled_control", "user"]
 _ORIGINS: tuple[str, ...] = ("bundled_control", "user")
 
@@ -30,10 +33,10 @@ MIN_EXPRESSED_GENES = 200
 # data, whether it is raw counts (integral) or normalised-but-unlogged (not).
 MAX_LOG1P_EXPRESSION = 15.0
 
-# Frames from warnings.warn up to the user's line: __post_init__, the generated __init__, then
-# the caller of CellProfile(...). The factories add _from_pairs and themselves on top.
+# Frames from warnings.warn up to the user's line: _setup, __init__, then the caller of
+# CellProfile(...). The factories skip __init__ but add _from_pairs and themselves.
 _DIRECT_STACKLEVEL = 3
-_FACTORY_STACKLEVEL = _DIRECT_STACKLEVEL + 2
+_FACTORY_STACKLEVEL = 4
 
 _NOT_NUMERIC = "not numeric"
 _FLOAT32_MAX = float(np.finfo(np.float32).max)
@@ -67,7 +70,7 @@ def _validate_values(values: npt.NDArray[np.float64], genes: GeneIndex) -> None:
         raise ProfileSparseError(expressed=expressed, required=required)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, init=False)
 class CellProfile:
     """One expression value per gene, aligned to ``genes``; immutable once built.
 
@@ -77,33 +80,58 @@ class CellProfile:
     """
 
     genes: GeneIndex
-    expression: npt.NDArray[np.floating[Any]]  # float32 once stored
+    expression: npt.NDArray[np.float32]
     origin: Origin
     coverage: float
-    label: str | None = None
-    warn_stacklevel: InitVar[int] = _DIRECT_STACKLEVEL
+    label: str | None
 
-    def __post_init__(self, warn_stacklevel: int) -> None:
-        if self.origin not in _ORIGINS:
-            message = f"origin must be one of {_ORIGINS}, got {self.origin!r}"
+    def __init__(
+        self,
+        genes: GeneIndex,
+        expression: ExpressionInput,
+        origin: Origin,
+        coverage: float,
+        label: str | None = None,
+    ) -> None:
+        self._setup(genes, expression, origin, coverage, label, _DIRECT_STACKLEVEL)
+
+    def _setup(  # noqa: PLR0913, PLR0917
+        self,
+        genes: GeneIndex,
+        expression: ExpressionInput,
+        origin: Origin,
+        coverage: float,
+        label: str | None,
+        stacklevel: int,
+    ) -> None:
+        """Validate and store; ``stacklevel`` is relative to this frame's caller chain."""
+        if origin not in _ORIGINS:
+            message = f"origin must be one of {_ORIGINS}, got {origin!r}"
             raise ValueError(message)
-        if not 0.0 <= self.coverage <= 1.0:
-            message = f"coverage must be within [0, 1], got {self.coverage!r}"
+        if not 0.0 <= coverage <= 1.0:
+            message = f"coverage must be within [0, 1], got {coverage!r}"
             raise ValueError(message)
-        values = np.asarray(self.expression, dtype=np.float64)
+        values = np.asarray(expression, dtype=np.float64)
         if values.ndim != 1:
             message = f"expression must be a 1-D vector, got {values.ndim} dimensions"
             raise ValueError(message)
-        if values.shape[0] != len(self.genes):
+        if values.shape[0] != len(genes):
             raise ProfileShapeError(
-                expression=values.shape[0], expected=len(self.genes), what="the gene index"
+                expression=values.shape[0], expected=len(genes), what="the gene index"
             )
-        _validate_values(values, self.genes)
+        _validate_values(values, genes)
         frozen = values.astype(np.float32)  # always a copy, so the caller's array is not aliased
         frozen.setflags(write=False)
-        object.__setattr__(self, "expression", frozen)
-        if self.origin == "user":
-            warnings.warn(_USER_WARNING, CellGemmaKitWarning, stacklevel=warn_stacklevel)
+        for name, value in (
+            ("genes", genes),
+            ("expression", frozen),
+            ("origin", origin),
+            ("coverage", float(coverage)),
+            ("label", label),
+        ):
+            object.__setattr__(self, name, value)
+        if origin == "user":
+            warnings.warn(_USER_WARNING, CellGemmaKitWarning, stacklevel=stacklevel)
 
     @classmethod
     def from_mapping(
@@ -123,7 +151,7 @@ class CellProfile:
     @classmethod
     def from_vector(
         cls,
-        expression: Sequence[float] | npt.NDArray[np.floating],
+        expression: ExpressionInput,
         symbols: Sequence[str],
         genes: GeneIndex,
         *,
@@ -172,11 +200,8 @@ class CellProfile:
                 supplied=supplied, total=len(genes), min_coverage=min_coverage
             )
         # float64 on purpose: the constructor validates before narrowing, so overflow is caught
-        return cls(
-            genes,
-            expression,
-            "user",
-            supplied / len(genes),
-            label,
-            _FACTORY_STACKLEVEL,
+        profile = cls.__new__(cls)
+        profile._setup(  # noqa: SLF001
+            genes, expression, "user", supplied / len(genes), label, _FACTORY_STACKLEVEL
         )
+        return profile

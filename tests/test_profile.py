@@ -1,4 +1,5 @@
 import dataclasses
+import inspect
 import warnings
 
 import numpy as np
@@ -137,15 +138,41 @@ def test_huge_ints_raise_a_typed_error(small_index: GeneIndex) -> None:
     assert info.value.reason == "not numeric"
 
 
-def test_user_warning_is_attributed_to_the_callers_frame(small_index: GeneIndex) -> None:
-    for build in (
-        lambda: CellProfile(small_index, np.ones(4, np.float32), "user", 1.0),
-        lambda: CellProfile.from_mapping({"MYC": 1.0}, small_index, min_coverage=0.0),
-        lambda: CellProfile.from_vector([1.0], ["MYC"], small_index, min_coverage=0.0),
-    ):
-        with pytest.warns(CellGemmaKitWarning) as record:
-            build()
-        assert [w.filename for w in record] == [__file__]
+def _line() -> int:
+    """Line number of the call to this helper; the call under test goes two lines below."""
+    return inspect.stack()[1].lineno
+
+
+def test_user_warning_is_pinned_to_the_callers_line_when_constructed_directly(
+    small_index: GeneIndex,
+) -> None:
+    expected = _line() + 2
+    with pytest.warns(CellGemmaKitWarning) as record:
+        CellProfile(small_index, np.ones(4, np.float32), "user", 1.0)
+    assert [(w.filename, w.lineno) for w in record] == [(__file__, expected)]
+
+
+def test_user_warning_is_pinned_to_the_callers_line_from_from_mapping(
+    small_index: GeneIndex,
+) -> None:
+    expected = _line() + 2
+    with pytest.warns(CellGemmaKitWarning) as record:
+        CellProfile.from_mapping({"MYC": 1.0}, small_index, min_coverage=0.0)
+    assert [(w.filename, w.lineno) for w in record] == [(__file__, expected)]
+
+
+def test_user_warning_is_pinned_to_the_callers_line_from_from_vector(
+    small_index: GeneIndex,
+) -> None:
+    expected = _line() + 2
+    with pytest.warns(CellGemmaKitWarning) as record:
+        CellProfile.from_vector([1.0], ["MYC"], small_index, min_coverage=0.0)
+    assert [(w.filename, w.lineno) for w in record] == [(__file__, expected)]
+
+
+def test_public_constructor_has_no_warning_plumbing() -> None:
+    assert "stacklevel" not in inspect.signature(CellProfile).parameters
+    assert "warn_stacklevel" not in inspect.signature(CellProfile).parameters
 
 
 def test_non_numeric_values_raise(small_index: GeneIndex) -> None:
@@ -256,6 +283,7 @@ def test_profile_does_not_alias_or_expose_mutable_input(small_index: GeneIndex) 
     p = CellProfile(small_index, source, "bundled_control", 1.0)
     source[0] = 9.0
     assert p.expression[0] == 1.0
+    assert p.expression.dtype == np.float32
     with pytest.raises(ValueError, match="read-only"):
         p.expression[0] = 5.0
 
