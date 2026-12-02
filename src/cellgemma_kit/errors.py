@@ -368,14 +368,27 @@ class ContextOverflowError(ValidationError):
 class ContextMismatchError(CellGemmaKitError):
     """A profile and decoder context do not describe the same gene set."""
 
-    def __init__(self, decoder: str, *, expected: str, actual: str) -> None:
+    DEFAULT_WHAT = "profile gene fingerprint"
+
+    def __init__(
+        self, decoder: str, *, expected: str, actual: str, what: str = DEFAULT_WHAT
+    ) -> None:
+        """``what`` names the quantity compared; ``expected`` and ``actual`` are its two values."""
         self.decoder = decoder
         self.expected = expected
         self.actual = actual
-        super().__init__(
-            f"Profile gene fingerprint {actual} does not match decoder {decoder!r} "
-            f"({expected}): it was built for a different gene list"
-        )
+        self.what = what
+        if what == self.DEFAULT_WHAT:
+            message = (
+                f"Profile gene fingerprint {actual} does not match decoder {decoder!r} "
+                f"({expected}): it was built for a different gene list"
+            )
+        else:
+            message = (
+                f"Mismatch in {what} for decoder {decoder!r}: expected {expected}, got {actual}. "
+                f"The pieces were built from different sources."
+            )
+        super().__init__(message)
 
 
 class ContextPartsMismatchError(CellGemmaKitError):

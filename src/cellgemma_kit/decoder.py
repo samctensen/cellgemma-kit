@@ -30,8 +30,9 @@ from cellgemma_kit.parse import RankedResponse
 
 if TYPE_CHECKING:  # these import this module at runtime, so only the checker may see them here
     from cellgemma_kit.context import DecoderContext
-    from cellgemma_kit.prediction import Prediction, Provenance
+    from cellgemma_kit.prediction import Prediction
     from cellgemma_kit.prompt import Prompt
+    from cellgemma_kit.runners.base import GenerationConfig
 
 Float32Array = npt.NDArray[np.float32]
 
@@ -264,56 +265,59 @@ def featurize(response: RankedResponse) -> Float32Array:
     return out
 
 
-def decode(
+def decode(  # noqa: PLR0913
     response: RankedResponse,
     prompt: "Prompt",
     ctx: "DecoderContext",
     *,
-    provenance: "Provenance | None" = None,
+    runner: str = "unspecified",
+    generation: "GenerationConfig | None" = None,
+    runner_validated: bool = True,
 ) -> "Prediction":
     """Turn a parsed response into expression values on ``prompt``'s baseline.
 
-    Refuses a prompt built for another decoder or gene list, and a truncated response (a
-    non-strict parse lets one through, and a cut-off ranking decodes every value wrongly).
-    Each decoded residual lands on the gene its own call named; genes the model did not name
-    keep their baseline value. ``provenance=None`` records ``runner="unspecified"``.
+    Refuses a prompt or response built against another decoder, gene list or asset revision,
+    and a truncated response (a non-strict parse lets one through, and a cut-off ranking
+    decodes every value wrongly). Each decoded residual lands on the gene its own call named;
+    genes the model did not name keep their baseline value.
+
+    The result's ``Provenance`` is always built here, from what ``ctx`` and ``prompt`` say, so a
+    caller cannot misreport it. The caller supplies only what ``decode`` cannot know: ``runner``
+    (a label), ``generation`` (``None`` records the default ``GenerationConfig``) and
+    ``runner_validated``, whether the runner has verified that the server sees the kit's prompt
+    bytes. Its default ``True`` is the pipeline's policy for a runner that does not report one
+    (``getattr(runner, "validated", True)``). ``prompt_validated`` is recorded as the prompt's
+    own ``validated`` AND ``runner_validated``: either source being unverified is enough.
     """
     # Local imports: prediction and prompt import context, which imports this module.
     from cellgemma_kit.prediction import Prediction, Provenance, kit_version  # noqa: PLC0415
     from cellgemma_kit.runners.base import GenerationConfig  # noqa: PLC0415
 
+    name = ctx.spec.name
     if prompt.genes_fingerprint != ctx.genes.fingerprint:
         raise ContextMismatchError(
-            ctx.spec.name, expected=ctx.genes.fingerprint, actual=prompt.genes_fingerprint
+            name,
+            expected=ctx.genes.fingerprint,
+            actual=prompt.genes_fingerprint,
+            what="prompt gene fingerprint",
         )
-    if prompt.decoder != ctx.spec.name:
+    if prompt.decoder != name:
         # Decoders can share a gene list, so the fingerprint alone cannot tell them apart.
         raise ContextMismatchError(
-            ctx.spec.name,
-            expected=ctx.genes.fingerprint,
-            actual=f"{prompt.genes_fingerprint} (from a prompt built for {prompt.decoder!r})",
+            name, expected=name, actual=prompt.decoder, what="prompt decoder"
         )
     if response.genes_fingerprint != ctx.genes.fingerprint:
         # The calls' gene indices refer to another gene list: every value would land on the
         # wrong gene. Compared whole, not sampled, so lists that agree on the called genes fail.
         raise ContextMismatchError(
-            ctx.spec.name, expected=ctx.genes.fingerprint, actual=response.genes_fingerprint
+            name,
+            expected=ctx.genes.fingerprint,
+            actual=response.genes_fingerprint,
+            what="response gene fingerprint",
         )
     if prompt.revision != ctx.revision:
         raise ContextMismatchError(
-            ctx.spec.name,
-            expected=ctx.genes.fingerprint,
-            actual=f"{prompt.genes_fingerprint} (from a prompt built at revision "
-            f"{prompt.revision!r}, not {ctx.revision!r})",
-        )
-    if provenance is not None and (
-        provenance.decoder != ctx.spec.name or provenance.genes_fingerprint != ctx.genes.fingerprint
-    ):
-        raise ContextMismatchError(
-            ctx.spec.name,
-            expected=ctx.genes.fingerprint,
-            actual=f"{provenance.genes_fingerprint} (from a provenance for decoder "
-            f"{provenance.decoder!r})",
+            name, expected=ctx.revision, actual=prompt.revision, what="prompt asset revision"
         )
     report = response.report
     if report.truncated:
@@ -328,18 +332,17 @@ def decode(
     lfc = expression - control
     expression.setflags(write=False)
     lfc.setflags(write=False)
-    if provenance is None:
-        provenance = Provenance(
-            kit_version=kit_version(),
-            repo=ctx.repo,
-            revision=ctx.revision,
-            decoder=ctx.spec.name,
-            genes_fingerprint=ctx.genes.fingerprint,
-            runner="unspecified",
-            generation=GenerationConfig(),
-            control_origin=prompt.cell.origin,
-            prompt_validated=prompt.validated,
-        )
+    provenance = Provenance(
+        kit_version=kit_version(),
+        repo=ctx.repo,
+        revision=ctx.revision,
+        decoder=name,
+        genes_fingerprint=ctx.genes.fingerprint,
+        runner=runner,
+        generation=generation if generation is not None else GenerationConfig(),
+        control_origin=prompt.cell.origin,
+        prompt_validated=prompt.validated and runner_validated,
+    )
     return Prediction(
         genes=ctx.genes,
         control=control,

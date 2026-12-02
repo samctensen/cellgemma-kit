@@ -14,8 +14,9 @@ from cellgemma_kit.decoder import ExpressionDecoder, Float32Array, decode, featu
 from cellgemma_kit.errors import CellGemmaKitWarning, ContextMismatchError, TruncatedOutputError
 from cellgemma_kit.genes import GeneIndex
 from cellgemma_kit.parse import parse_response
-from cellgemma_kit.prediction import Prediction, Provenance
-from cellgemma_kit.prompt import Prompt
+from cellgemma_kit.perturbations import RawPerturbation
+from cellgemma_kit.prediction import Prediction
+from cellgemma_kit.prompt import Prompt, build_prompt
 from cellgemma_kit.runners import GenerationConfig
 from mini_repo import MINI_REPO_DIR
 
@@ -151,9 +152,11 @@ def test_decode_refuses_a_prompt_built_for_another_gene_list(
     ctx = DecoderContext(
         mini_ctx.spec, mini_ctx.source, other, mini_ctx.mean_delta, mini_ctx.decoder
     )
-    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
-    with pytest.raises(ContextMismatchError):
+    # The response matches ctx, so only the prompt's own fingerprint can give this away.
+    r = parse_response("+MYC", other, finish_reason="stop")
+    with pytest.raises(ContextMismatchError) as exc:
         decode(r, a_prompt(mini_ctx), ctx)
+    assert exc.value.what == "prompt gene fingerprint"
 
 
 @pytest.mark.parametrize("route", ["copy", "deepcopy", "pickle", "replace"])
@@ -220,25 +223,83 @@ def test_default_provenance_is_honest_about_what_it_does_not_know(
     assert p.genes_fingerprint == mini_ctx.genes.fingerprint
 
 
-def test_a_supplied_provenance_is_kept(mini_ctx: DecoderContext, a_prompt: APrompt) -> None:
-    given = Provenance(
-        "9.9",
-        "r",
-        "v",
-        mini_ctx.spec.name,
-        mini_ctx.genes.fingerprint,
-        "fake",
-        GenerationConfig(seed=1),
-        "user",
-        prompt_validated=False,
-    )
+def test_the_caller_supplies_only_runner_generation_and_runner_validated(
+    mini_ctx: DecoderContext, a_prompt: APrompt
+) -> None:
+    gen = GenerationConfig(seed=1)
     pred = decode(
         parse_response("+MYC", mini_ctx.genes, finish_reason="stop"),
         a_prompt(mini_ctx),
         mini_ctx,
-        provenance=given,
+        runner="fake",
+        generation=gen,
     )
-    assert pred.provenance is given
+    p = pred.provenance
+    assert (p.runner, p.generation) == ("fake", gen)
+    # Everything else is derived, so there is no way to hand decode a different story.
+    assert (p.decoder, p.genes_fingerprint) == (mini_ctx.spec.name, mini_ctx.genes.fingerprint)
+    assert (p.repo, p.revision) == (mini_ctx.repo, mini_ctx.revision)
+    assert (p.control_origin, p.prompt_validated) == ("bundled_control", True)
+    with pytest.raises(TypeError, match="provenance"):
+        decode(  # pyright: ignore[reportCallIssue]
+            parse_response("+MYC", mini_ctx.genes, finish_reason="stop"),
+            a_prompt(mini_ctx),
+            mini_ctx,
+            provenance=p,  # pyright: ignore[reportCallIssue]
+        )
+
+
+@pytest.mark.parametrize(
+    ("raw_prompt", "runner_validated"),
+    [(True, True), (False, False), (True, False)],
+    ids=["prompt-only", "runner-only", "both"],
+)
+def test_prompt_validated_is_false_when_either_source_is_unverified(
+    mini_ctx: DecoderContext,
+    a_prompt: APrompt,
+    *,
+    raw_prompt: bool,
+    runner_validated: bool,
+) -> None:
+    prompt = (
+        build_prompt(
+            mini_ctx.control(0), RawPerturbation("Gene knockdown: x", "genetic"), mini_ctx
+        )
+        if raw_prompt
+        else a_prompt(mini_ctx)
+    )
+    assert prompt.validated is (not raw_prompt)
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
+    pred = decode(r, prompt, mini_ctx, runner_validated=runner_validated)
+    assert pred.provenance.prompt_validated is False
+
+
+def test_a_validated_prompt_and_runner_record_validated(
+    mini_ctx: DecoderContext, a_prompt: APrompt
+) -> None:
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
+    assert decode(r, a_prompt(mini_ctx), mini_ctx).provenance.prompt_validated is True
+
+
+def test_a_mismatch_error_names_the_quantity_and_both_values(
+    mini_ctx: DecoderContext, mini_ctx_sm: DecoderContext, a_prompt: APrompt
+) -> None:
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
+    with pytest.raises(ContextMismatchError) as exc:
+        decode(r, a_prompt(mini_ctx_sm), mini_ctx)
+    assert (exc.value.what, exc.value.expected, exc.value.actual) == (
+        "prompt decoder",
+        "k562",
+        "tahoe",
+    )
+    later = load_context("k562", source=LocalDirSource(MINI_REPO_DIR, revision="later"))
+    with pytest.raises(ContextMismatchError) as exc:
+        decode(r, a_prompt(mini_ctx), later)
+    assert (exc.value.what, exc.value.expected, exc.value.actual) == (
+        "prompt asset revision",
+        "later",
+        mini_ctx.revision,
+    )
 
 
 def _pred(ctx: DecoderContext, a_prompt: APrompt, text: str) -> Prediction:
@@ -337,24 +398,3 @@ def test_decode_refuses_a_prompt_built_at_another_revision(
     r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
     with pytest.raises(ContextMismatchError):
         decode(r, a_prompt(mini_ctx), later)
-
-
-def test_decode_refuses_a_provenance_that_describes_another_decoder_or_gene_list(
-    mini_ctx: DecoderContext, a_prompt: APrompt
-) -> None:
-    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
-    good = Provenance(
-        "1",
-        "r",
-        "v",
-        mini_ctx.spec.name,
-        mini_ctx.genes.fingerprint,
-        "fake",
-        GenerationConfig(),
-        "user",
-        prompt_validated=True,
-    )
-    for bad in (replace(good, decoder="tahoe"), replace(good, genes_fingerprint="0" * 16)):
-        with pytest.raises(ContextMismatchError):
-            decode(r, a_prompt(mini_ctx), mini_ctx, provenance=bad)
-    assert decode(r, a_prompt(mini_ctx), mini_ctx, provenance=good).provenance is good
