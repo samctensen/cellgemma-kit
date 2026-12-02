@@ -16,7 +16,14 @@ from cellgemma_kit.errors import (
     RunnerError,
     RunnerPreflightError,
 )
-from cellgemma_kit.runners.base import GenerationConfig, RawGeneration
+from cellgemma_kit.runners.base import (
+    BOS_TOKEN,
+    CANARY,
+    CANARY_TOKENS,
+    STOP_TOKEN,
+    GenerationConfig,
+    RawGeneration,
+)
 
 if TYPE_CHECKING:
     from cellgemma_kit.parse import FinishReason
@@ -26,16 +33,6 @@ try:
 except ImportError as exc:  # pragma: no cover - exercised in a subprocess
     _EXTRA = "http"
     raise MissingExtraError(_EXTRA) from exc
-
-STOP_TOKEN: Final = "<turn|>"  # noqa: S105 - a model token, not a credential
-BOS_TOKEN: Final = "<bos>"  # noqa: S105
-CANARY: Final = "+TP53 -MYC"
-# Measured against the real tokenizer.json at DEFAULT_REVISION (6212145e...): the canary is
-# ['+', 'TP53', '▁-', 'MYC'], four tokens. Gene symbols live in the extended range (TP53 is id
-# 278352, MYC 277135; vocab 282240 against stock Gemma's 262144) while '+' and '▁-' are stock
-# tokens, so a stock vocabulary splits each symbol into two or more pieces and lands at six or
-# more. Exact equality, not a ceiling. Re-measure whenever DEFAULT_REVISION moves.
-CANARY_TOKENS: Final = 4
 
 _CONNECTION_ERRORS: Final = (
     httpx2.ConnectError,

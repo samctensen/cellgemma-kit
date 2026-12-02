@@ -9,6 +9,17 @@ from cellgemma_kit.parse import FinishReason
 
 _FINISH_REASONS: Final = get_args(FinishReason)
 
+STOP_TOKEN: Final = "<turn|>"  # noqa: S105 - a model token, not a credential
+BOS_TOKEN: Final = "<bos>"  # noqa: S105
+CANARY: Final = "+TP53 -MYC"
+# Measured against the real tokenizer.json at DEFAULT_REVISION (6212145e...): the canary is
+# ['+', 'TP53', '▁-', 'MYC'], four tokens. Gene symbols live in the extended range (TP53 is id
+# 278352, MYC 277135; vocab 282240 against stock Gemma's 262144) while '+' and '▁-' are stock
+# tokens, so a stock vocabulary splits each symbol into two or more pieces and lands at six or
+# more. Exact equality, not a ceiling. Re-measure whenever DEFAULT_REVISION moves. It is a fact
+# about the checkpoint, not about a transport, so every runner's preflight shares this one copy.
+CANARY_TOKENS: Final = 4
+
 
 @dataclass(frozen=True, slots=True)
 class GenerationConfig:
