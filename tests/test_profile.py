@@ -130,6 +130,24 @@ def test_values_beyond_float32_range_raise(small_index: GeneIndex) -> None:
     assert info.value.symbols == ("MYC",)
 
 
+def test_huge_ints_raise_a_typed_error(small_index: GeneIndex) -> None:
+    with pytest.raises(ProfileValueError) as info:
+        CellProfile.from_mapping({"MYC": 10**400}, small_index, min_coverage=0.0)
+    assert info.value.symbols == ("MYC",)
+    assert info.value.reason == "not numeric"
+
+
+def test_user_warning_is_attributed_to_the_callers_frame(small_index: GeneIndex) -> None:
+    for build in (
+        lambda: CellProfile(small_index, np.ones(4, np.float32), "user", 1.0),
+        lambda: CellProfile.from_mapping({"MYC": 1.0}, small_index, min_coverage=0.0),
+        lambda: CellProfile.from_vector([1.0], ["MYC"], small_index, min_coverage=0.0),
+    ):
+        with pytest.warns(CellGemmaKitWarning) as record:
+            build()
+        assert [w.filename for w in record] == [__file__]
+
+
 def test_non_numeric_values_raise(small_index: GeneIndex) -> None:
     with pytest.raises(ProfileValueError):
         CellProfile.from_mapping({"MYC": "high"}, small_index, min_coverage=0.0)  # type: ignore[dict-item]
@@ -234,7 +252,7 @@ def test_min_coverage_outside_unit_interval_is_a_programming_error(
 
 
 def test_profile_does_not_alias_or_expose_mutable_input(small_index: GeneIndex) -> None:
-    source = np.array([1, 2, 3, 4], np.float32)
+    source = np.array([1, 2, 3, 4], np.float64)  # float64, so the float32 narrowing must copy
     p = CellProfile(small_index, source, "bundled_control", 1.0)
     source[0] = 9.0
     assert p.expression[0] == 1.0

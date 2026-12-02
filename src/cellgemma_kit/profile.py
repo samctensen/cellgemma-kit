@@ -2,8 +2,8 @@
 
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Literal, cast
+from dataclasses import InitVar, dataclass
+from typing import Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -29,6 +29,11 @@ MIN_EXPRESSED_GENES = 200
 # whole library (counts per million) is log1p(1e6) ~= 13.8, so nothing above this is log1p
 # data, whether it is raw counts (integral) or normalised-but-unlogged (not).
 MAX_LOG1P_EXPRESSION = 15.0
+
+# Frames from warnings.warn up to the user's line: __post_init__, the generated __init__, then
+# the caller of CellProfile(...). The factories add _from_pairs and themselves on top.
+_DIRECT_STACKLEVEL = 3
+_FACTORY_STACKLEVEL = _DIRECT_STACKLEVEL + 2
 
 _NOT_NUMERIC = "not numeric"
 _FLOAT32_MAX = float(np.finfo(np.float32).max)
@@ -72,12 +77,13 @@ class CellProfile:
     """
 
     genes: GeneIndex
-    expression: npt.NDArray[np.float32]
+    expression: npt.NDArray[np.floating[Any]]  # float32 once stored
     origin: Origin
     coverage: float
     label: str | None = None
+    warn_stacklevel: InitVar[int] = _DIRECT_STACKLEVEL
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, warn_stacklevel: int) -> None:
         if self.origin not in _ORIGINS:
             message = f"origin must be one of {_ORIGINS}, got {self.origin!r}"
             raise ValueError(message)
@@ -97,7 +103,7 @@ class CellProfile:
         frozen.setflags(write=False)
         object.__setattr__(self, "expression", frozen)
         if self.origin == "user":
-            warnings.warn(_USER_WARNING, CellGemmaKitWarning, stacklevel=3)
+            warnings.warn(_USER_WARNING, CellGemmaKitWarning, stacklevel=warn_stacklevel)
 
     @classmethod
     def from_mapping(
@@ -108,7 +114,10 @@ class CellProfile:
         min_coverage: float = 0.8,
         label: str | None = None,
     ) -> "CellProfile":
-        """Align a symbol-to-value mapping to ``genes``, zero-filling genes it omits."""
+        """Align a symbol-to-value mapping to ``genes``, zero-filling genes it omits.
+
+        Values are coerced with ``float()``, so numeric strings such as ``"1.5"`` are accepted.
+        """
         return cls._from_pairs(values.items(), genes, min_coverage, label)
 
     @classmethod
@@ -155,7 +164,7 @@ class CellProfile:
                 continue  # outside this dataset's panel: contributes nothing, counts for nothing
             try:
                 expression[position] = float(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ProfileValueError(_NOT_NUMERIC, symbols=(symbol,)) from None
             supplied += 1
         if len(genes) == 0 or supplied / len(genes) < min_coverage:
@@ -164,5 +173,10 @@ class CellProfile:
             )
         # float64 on purpose: the constructor validates before narrowing, so overflow is caught
         return cls(
-            genes, cast("npt.NDArray[np.float32]", expression), "user", supplied / len(genes), label
+            genes,
+            expression,
+            "user",
+            supplied / len(genes),
+            label,
+            _FACTORY_STACKLEVEL,
         )
