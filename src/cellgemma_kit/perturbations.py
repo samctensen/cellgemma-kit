@@ -80,9 +80,16 @@ def _check_smiles(value: object) -> None:
 def _check_concentration(value: object) -> None:
     # A float would put repr noise (0.30000000000000004) into the prompt.
     if isinstance(value, Decimal):
-        if not value.is_finite() or value < 0:
+        if not value.is_finite() or value < 0 or (value.is_zero() and value.is_signed()):
             raise PerturbationFormatError(
-                value, field="concentration", reason="must be finite and >= 0"
+                value, field="concentration", reason="must be finite and >= 0 (not -0)"
+            )
+        if "E" in str(value):
+            # str() would print exponent form, which the model was never trained to read.
+            raise PerturbationFormatError(
+                value,
+                field="concentration",
+                reason="must render as a plain decimal, not exponent form (pass a str instead)",
             )
     elif isinstance(value, str):
         if _PLAIN_DECIMAL.fullmatch(value) is None:
@@ -218,3 +225,10 @@ def modalities_of(p: Perturbation) -> frozenset[Modality]:
     if isinstance(p, Clinical):
         return frozenset({"clinical"})
     return frozenset({p.modality})
+
+
+def contains_raw(p: Perturbation) -> bool:
+    """True for a RawPerturbation or a Combination with a Raw part (an unvalidated prompt)."""
+    if isinstance(p, Combination):
+        return any(isinstance(part, RawPerturbation) for part in p.parts)
+    return isinstance(p, RawPerturbation)

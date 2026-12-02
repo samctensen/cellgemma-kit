@@ -16,6 +16,7 @@ from cellgemma_kit.perturbations import (
     GeneKnockdown,
     RawPerturbation,
     SmallMolecule,
+    contains_raw,
     modalities_of,
 )
 
@@ -79,7 +80,7 @@ def test_empty_free_text_is_rejected(empty: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "bad", ["Source:", "Target:", "Mean Global prediction:", "<bos>", "<turn|>", "<|turn>"]
+    "bad", ["Source:", "Target:", "Mean Global prediction:", "<bos>", "<eos>", "<turn|>", "<|turn>"]
 )
 def test_reserved_markers_are_rejected_anywhere_in_a_field(bad: str) -> None:
     with pytest.raises(PerturbationFormatError):
@@ -203,3 +204,25 @@ def test_instances_are_frozen_and_hashable() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         drug.name = "Q"  # type: ignore[misc]
     assert hash(drug) == hash(_drug())
+
+
+@pytest.mark.parametrize("bad", [Decimal("1E+2"), Decimal("1E-7"), Decimal("-0"), Decimal("0E+3")])
+def test_decimal_concentration_must_render_as_a_plain_decimal(bad: Decimal) -> None:
+    with pytest.raises(PerturbationFormatError):
+        _drug(concentration=bad)
+
+
+@pytest.mark.parametrize("ok", [Decimal(100), Decimal("0.5"), Decimal(0), Decimal("0.001")])
+def test_plain_decimal_concentrations_still_accepted(ok: Decimal) -> None:
+    assert _drug(concentration=ok).concentration == ok
+
+
+def test_contains_raw_detects_bare_and_combined_raw() -> None:
+    raw = RawPerturbation("x", "clinical")
+    assert contains_raw(raw)
+    assert contains_raw(Combination((GeneKnockdown("MYC"), raw)))
+
+
+def test_contains_raw_is_false_for_fully_typed_perturbations() -> None:
+    assert not contains_raw(GeneKnockdown("MYC"))
+    assert not contains_raw(Combination((GeneKnockdown("MYC"), _drug())))
