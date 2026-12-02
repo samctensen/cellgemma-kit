@@ -1063,17 +1063,18 @@ def test_feature_row_layout_is_is_up_rank_nup_ndown_then_task_one_hot(small_inde
     assert f.shape == (2, 12)
     assert list(f[0]) == [1.0, 0.0, 1.0, 1.0] + list(TASK_MEAN_GLOBAL_RESIDUAL)
 
-def test_featurize_matches_the_cards_matrix_row_for_row_on_a_duplicate(small_index):
+def test_featurize_passes_the_card_rows_through_where_len_up_and_n_up_differ(small_index):
     # Mandatory parity test. The card emits 3 rows here (MYC@0, MYC@1, EGFR@2) and the
-    # kit 2 (MYC@0, EGFR@2), and n_up is 3 in every row -- len(r.up) is 2 and is NOT
-    # the count the decoder is given.
+    # kit 2 (MYC@0, EGFR@2), and n_up is 3 in both -- len(r.up) is 2 and is NOT the
+    # count the decoder is given. Parity against the card's own loop is already pinned
+    # at the decoder_features level in tests/test_parse.py; what this pins is that
+    # featurize passes those rows through unchanged and only appends the one-hot.
     r = parse_response("+MYC +MYC +EGFR", small_index, finish_reason="stop")
-    card = _card_feature_rows("+MYC +MYC +EGFR")   # same helper as tests/test_parse.py
+    assert len(r.up) == 2 and r.report.decoder_n_up == 3
     f = featurize(r)
-    assert len(card) == 3
-    assert f.shape == (2, 12)
-    np.testing.assert_allclose(f[:, :4], np.array([card[0], card[2]], dtype=np.float32))
-    np.testing.assert_allclose(f[0, 4:], np.array(TASK_MEAN_GLOBAL_RESIDUAL, dtype=np.float32))
+    assert f.shape == (2, 12) and f.dtype == np.float32
+    np.testing.assert_allclose(f[:, :4], [[1.0, 0.0, 3.0, 0.0], [1.0, 2.0, 3.0, 0.0]])
+    np.testing.assert_allclose(f[0, 4:], TASK_MEAN_GLOBAL_RESIDUAL)
 
 def test_decode_uses_the_baseline_not_the_raw_control_as_decoder_input(mini_ctx, monkeypatch):
     seen = {}
