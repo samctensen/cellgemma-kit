@@ -719,6 +719,28 @@ Deliberately **not** validated: whether the gene being knocked down is expressed
 >
 > The lesson generalises: "reproducible across versions" sounded like a free improvement and
 > was a rewrite of the thing we were trying to reproduce.
+>
+> **How exposed is the residual?** Measured during Task 11's review. `np.argsort` with the
+> default kind is not stable, and NumPy 2.x dispatches 32-bit argsort to x86-simd-sort on
+> AVX2/AVX-512, which may order ties differently from arm64:
+>
+> ```
+> default-vs-stable argsort differs in 100/100 cells, both datasets
+> ~5,500 tied values per k562 cell, ~7,300 per tahoe cell
+> ```
+>
+> Roughly a third of expressed genes are tied, so tie order is not a corner case — it is
+> most of the ranking. **But there is a real cross-platform oracle, and it passes.** The
+> bundled control cells ship a `prompt_sentence` field that Google generated, and the
+> 200-cell network test asserts our ranking reproduces it exactly. That is our NumPy on
+> this architecture agreeing with whatever produced Google's strings, on 200 real cells —
+> positive evidence rather than proof, and far better than the goldens alone, which were
+> captured by running the card's code on this same machine and so cannot speak to
+> portability at all.
+>
+> **The action is CI, not code.** The 200-cell test must run on x86 as well as arm64;
+> it is the tripwire and it currently runs only on whichever host invokes `-m network`.
+> Carried into the CI note for Task 18.
 
 ### 6.3 Caught after generation
 
