@@ -112,8 +112,10 @@ class ExpressionDecoder:
         weights: dict[str, Float32Array],
         *,
         source: str = "decoder weights",
+        dataset: str | None = None,
     ) -> None:
         self._config = config
+        self._dataset = dataset
         width = config.input_dim + 1  # the control value is concatenated onto the features
         bn = {f: _require(weights, f"mlp.0.{f}", (width,), source) for f in _BN_FIELDS}
         if bool((bn["running_var"] < 0).any()):
@@ -143,7 +145,9 @@ class ExpressionDecoder:
             )
 
     @classmethod
-    def from_files(cls, config_path: str | Path, weights_path: str | Path) -> Self:
+    def from_files(
+        cls, config_path: str | Path, weights_path: str | Path, *, dataset: str | None = None
+    ) -> Self:
         config = DecoderConfig.from_file(config_path)
         weights_path = Path(weights_path)
         if not weights_path.is_file():
@@ -154,7 +158,15 @@ class ExpressionDecoder:
         except Exception as exc:
             message = f"{weights_path}: not a readable safetensors file ({exc})"
             raise AssetSchemaError(message) from exc
-        return cls(config, weights, source=str(weights_path))
+        return cls(config, weights, source=str(weights_path), dataset=dataset)
+
+    @property
+    def dataset(self) -> str | None:
+        """Which dataset's checkpoint this was loaded from, if the loader said.
+
+        Every decoder is 12 wide, so shapes cannot tell two apart; provenance can.
+        """
+        return self._dataset
 
     @property
     def config(self) -> DecoderConfig:

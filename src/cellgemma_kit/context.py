@@ -8,7 +8,8 @@ The gene list is the key order of ``decoders/<name>/mean_delta_global.json``, up
 file yields both the gene index and the mean-shift vector, so they cannot disagree. Only
 ``k562`` and ``tahoe`` also ship control cells, whose own gene list is an independent record of
 the same order; where it exists it is compared against the first, and that comparison is the
-only runtime evidence the rule holds for the eleven decoders with no second source.
+only runtime evidence for the rule. That evidence comes from two decoders and is extrapolated
+to the other eleven, where the check never runs.
 """
 
 import json
@@ -25,6 +26,7 @@ from cellgemma_kit.decoder import ExpressionDecoder
 from cellgemma_kit.errors import (
     AssetSchemaError,
     ContextMismatchError,
+    ContextPartsMismatchError,
     GeneOrderMismatchError,
     NoBundledControlsError,
     ValidationError,
@@ -99,6 +101,19 @@ class DecoderContext:
     decoder: ExpressionDecoder = field(repr=False)
     _opened: list[ControlStore] = field(default_factory=list[ControlStore], init=False, repr=False)
 
+    def __post_init__(self) -> None:
+        """Refuse pieces that cannot belong together, by provenance rather than shape."""
+        name = self.spec.name
+        if self.decoder.dataset != name:
+            problem = (
+                f"the decoder weights were loaded for {self.decoder.dataset!r}, not {name!r}; "
+                f"every decoder is the same width, so a mix would predict plausibly and wrongly"
+            )
+            raise ContextPartsMismatchError(name, problem=problem)
+        if len(self.genes) != len(self.mean_delta):
+            problem = f"{len(self.genes)} genes but {len(self.mean_delta)} mean-delta values"
+            raise ContextPartsMismatchError(name, problem=problem)
+
     @property
     def repo(self) -> str:
         return self.source.repo
@@ -167,6 +182,8 @@ def load_context(decoder: str, *, source: AssetSource | None = None) -> DecoderC
     genes, mean_delta = _read_mean_delta(src, spec.name)
     base = f"decoders/{spec.name}"
     network = ExpressionDecoder.from_files(
-        src.path(f"{base}/config.json"), src.path(f"{base}/model.safetensors")
+        src.path(f"{base}/config.json"),
+        src.path(f"{base}/model.safetensors"),
+        dataset=spec.name,
     )
     return DecoderContext(spec, src, genes, mean_delta, network)

@@ -62,7 +62,7 @@ typeCheckingMode = "strict"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers --strict-config"
+addopts = "-ra --strict-markers --strict-config -m 'not network'"
 filterwarnings = ["error"]
 markers = [
     "network: test needs network access to the Hugging Face Hub",

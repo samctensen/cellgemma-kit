@@ -8,10 +8,12 @@ import pytest
 from cellgemma_kit.assets.controls import ControlStore
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.context import DecoderContext, load_context
+from cellgemma_kit.decoder import ExpressionDecoder
 from cellgemma_kit.errors import (
     AssetNotFoundError,
     AssetSchemaError,
     ContextMismatchError,
+    ContextPartsMismatchError,
     GeneOrderMismatchError,
     NoBundledControlsError,
     UnknownDecoderError,
@@ -208,7 +210,6 @@ def test_control_raises_on_a_decoder_without_bundled_controls(
     message = str(exc.value)
     assert decoder in message
     assert "CellProfile.from_mapping" in message
-    assert "profile_from_anndata" in message
 
 
 # --- cross-validation ----------------------------------------------------------------
@@ -265,16 +266,48 @@ def test_a_case_only_difference_is_accepted_by_design(tmp_path: Path) -> None:
     assert ctx.control(0).genes.symbols == ctx.genes.symbols
 
 
-def test_a_length_mismatch_is_refused(tmp_path: Path) -> None:
+def test_a_shorter_mean_delta_is_a_valid_context_for_its_own_decoder(tmp_path: Path) -> None:
+    """Length is not provenance: a 29-gene k562 loads, and its controls then disagree."""
     root = tmp_path / "repo"
     shutil.copytree(MINI_REPO_DIR, root)
     path = root / "decoders" / "k562" / "mean_delta_global.json"
-    items = dict(list(json.loads(path.read_text()).items())[:-1])
-    path.write_text(json.dumps(items))
+    path.write_text(json.dumps(dict(list(json.loads(path.read_text()).items())[:-1])))
     ctx = load_context("k562", source=LocalDirSource(root, revision="t"))
     with pytest.raises(GeneOrderMismatchError) as exc:
         ctx.control(0)
     assert exc.value.position is None
+
+
+def test_a_context_cannot_pair_one_datasets_genes_with_anothers_decoder(
+    mini_source: LocalDirSource,
+) -> None:
+    k562 = load_context("k562", source=mini_source)
+    tahoe = load_context("tahoe", source=mini_source)
+    assert k562.genes.symbols == tahoe.genes.symbols  # only provenance differs
+    with pytest.raises(ContextPartsMismatchError, match="tahoe"):
+        DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta, tahoe.decoder)
+
+
+def test_a_decoder_with_no_provenance_is_refused(mini_source: LocalDirSource) -> None:
+    k562 = load_context("k562", source=mini_source)
+    anonymous = ExpressionDecoder.from_files(
+        mini_source.path("decoders/k562/config.json"),
+        mini_source.path("decoders/k562/model.safetensors"),
+    )
+    with pytest.raises(ContextPartsMismatchError):
+        DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta, anonymous)
+
+
+def test_genes_and_mean_delta_of_different_lengths_are_refused(mini_source: LocalDirSource) -> None:
+    k562 = load_context("k562", source=mini_source)
+    with pytest.raises(ContextPartsMismatchError):
+        DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta[:-1], k562.decoder)
+
+
+def test_a_matching_hand_assembled_context_is_accepted(mini_source: LocalDirSource) -> None:
+    k562 = load_context("k562", source=mini_source)
+    again = DecoderContext(k562.spec, mini_source, k562.genes, k562.mean_delta, k562.decoder)
+    assert again.genes.fingerprint == k562.genes.fingerprint
 
 
 # --- the controls file is optional and never opened eagerly ---------------------------

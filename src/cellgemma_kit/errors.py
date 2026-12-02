@@ -316,6 +316,15 @@ class ContextMismatchError(CellGemmaKitError):
         )
 
 
+class ContextPartsMismatchError(CellGemmaKitError):
+    """A decoder context was assembled from pieces that do not belong to one dataset."""
+
+    def __init__(self, decoder: str, *, problem: str) -> None:
+        self.decoder = decoder
+        self.problem = problem
+        super().__init__(f"Decoder context for {decoder!r} is inconsistent: {problem}")
+
+
 class RunnerError(CellGemmaKitError):
     """A runner failed."""
 
