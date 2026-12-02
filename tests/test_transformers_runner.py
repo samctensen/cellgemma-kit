@@ -76,6 +76,18 @@ class FakeBatch(Mapping[str, FakeTensor]):
 
 
 @dataclass
+class Observation:
+    """What reached ``model.generate``, recorded before the stub's own strict checks run, so a
+    dedicated test still sees it if one of those checks is loosened."""
+
+    names: frozenset[str]
+    inference_depth: int
+    input_device: str
+    mask_device: str
+    model_device: str
+
+
+@dataclass
 class GenerateCall:
     kwargs: dict[str, Any]
     prompts: list[list[int]]
@@ -100,6 +112,7 @@ class Knobs:
     never_stops: bool = False
     stop_with_eos: bool = False
     inject_special: bool = False
+    model_import_error: bool = False
     reply: Callable[[int], str] = lambda n: f"n{n}"
 
 
@@ -110,6 +123,7 @@ class World:
     model_loads: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     tokenizer_calls: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     generate_calls: list[GenerateCall] = field(default_factory=list[GenerateCall])
+    observations: list[Observation] = field(default_factory=list[Observation])
     set_seed_calls: list[object] = field(default_factory=list[object])
     events: list[str] = field(default_factory=list[str])
     inference_depth: int = 0
@@ -231,7 +245,19 @@ class StubModel:
         self.training = False
         return self
 
-    def generate(  # noqa: PLR0913
+    def generate(self, **kw: Any) -> FakeTensor:  # noqa: ANN401 - recorded, then checked strictly
+        self._w.observations.append(
+            Observation(
+                names=frozenset(kw),
+                inference_depth=self._w.inference_depth,
+                input_device=kw["input_ids"].device,
+                mask_device=kw["attention_mask"].device,
+                model_device=self.device,
+            )
+        )
+        return self._generate(**kw)
+
+    def _generate(  # noqa: PLR0913
         self,
         *,
         input_ids: FakeTensor,
@@ -346,6 +372,9 @@ class StubTransformers(ModuleType):
                 assert isinstance(revision, str)
                 assert isinstance(device_map, (str, dict))
                 assert isinstance(dtype, StubDtype), "dtype must be a torch dtype, not a string"
+                if w.knobs.model_import_error:
+                    msg = "Using a `device_map` requires `accelerate`"
+                    raise ImportError(msg)
                 w.model_loads.append(
                     {"repo": repo, "revision": revision, "device_map": device_map, "dtype": dtype}
                 )
@@ -636,6 +665,41 @@ def test_sampling_passes_top_k_and_top_p_explicitly(world: World) -> None:
     runner.generate(["<bos>x"], GenerationConfig(top_k=5, top_p=0.5))
     seen = [(c.kwargs["top_k"], c.kwargs["top_p"]) for c in world.generate_calls]
     assert seen == [(64, 0.95), (5, 0.5)]
+
+
+_REQUIRED = {"input_ids", "attention_mask", "max_new_tokens", "do_sample"}
+_STOPPING = {"eos_token_id", "pad_token_id"}
+
+
+def test_generate_receives_exactly_the_expected_keyword_set_when_sampling(world: World) -> None:
+    TransformersRunner().generate(["<bos>x"], GenerationConfig())
+    assert world.observations[0].names == _REQUIRED | _STOPPING | {"temperature", "top_k", "top_p"}
+
+
+def test_generate_receives_exactly_the_expected_keyword_set_when_greedy(world: World) -> None:
+    TransformersRunner().generate(["<bos>x"], GenerationConfig(do_sample=False))
+    assert world.observations[0].names == _REQUIRED | _STOPPING
+
+
+def test_generate_runs_inside_inference_mode(world: World) -> None:
+    TransformersRunner(batch_size=1).generate(["<bos>a", "<bos>b"], GenerationConfig())
+    assert [o.inference_depth for o in world.observations] == [1, 1]
+    assert world.inference_depth == 0
+
+
+def test_generate_receives_inputs_on_the_models_device(world: World) -> None:
+    TransformersRunner().generate(["<bos>x"], GenerationConfig())
+    [obs] = world.observations
+    assert (obs.input_device, obs.mask_device) == (obs.model_device, obs.model_device)
+    assert obs.model_device == "stub:0"
+
+
+def test_a_missing_accelerate_is_reported_as_a_missing_extra(install: Install) -> None:
+    install(model_import_error=True)
+    with pytest.raises(MissingExtraError, match="accelerate") as caught:
+        TransformersRunner()
+    assert caught.value.extra == "torch"
+    assert isinstance(caught.value.__cause__, ImportError)
 
 
 def test_greedy_decoding_does_not_pass_sampling_knobs(world: World) -> None:

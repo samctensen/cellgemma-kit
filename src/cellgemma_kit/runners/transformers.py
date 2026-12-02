@@ -134,9 +134,16 @@ class TransformersRunner:
         tokenizer = transformers.AutoTokenizer.from_pretrained(repo, revision=revision)
         tokenizer.padding_side = "left"
         self._stop_ids, self._pad_id = _prove_tokenizer(tokenizer)
-        self._model: Any = transformers.AutoModelForCausalLM.from_pretrained(
-            repo, revision=revision, device_map=device_map, dtype=resolved
-        ).eval()
+        try:
+            model = transformers.AutoModelForCausalLM.from_pretrained(
+                repo, revision=revision, device_map=device_map, dtype=resolved
+            )
+        except ImportError as exc:
+            # device_map="auto" needs accelerate, which transformers reports as a bare
+            # ImportError from its own internals.
+            detail = f"loading the model raised ImportError: {exc}; the extra includes accelerate"
+            raise MissingExtraError(_EXTRA, detail=detail) from exc
+        self._model: Any = model.eval()
         self._tokenizer: Any = tokenizer
         self._torch = torch
         self._transformers = transformers

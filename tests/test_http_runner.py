@@ -222,6 +222,15 @@ def test_request_body_pins_top_k_and_top_p_explicitly(
     assert (body["top_k"], body["top_p"]) == (5, 0.5)
 
 
+def test_greedy_requests_omit_top_k_and_top_p(
+    server: FakeServer, ready: OpenAICompatRunner
+) -> None:
+    ready.generate(["<bos>x"], GenerationConfig(do_sample=False))
+    body = json.loads(server.last.content)
+    assert body["temperature"] == 0
+    assert not {"top_k", "top_p"} & body.keys()
+
+
 def test_do_sample_false_sends_temperature_zero(
     server: FakeServer, ready: OpenAICompatRunner
 ) -> None:

@@ -16,11 +16,12 @@ class CellGemmaKitWarning(UserWarning):
 class MissingExtraError(CellGemmaKitError):
     """An optional dependency group is not installed."""
 
-    def __init__(self, extra: str) -> None:
+    def __init__(self, extra: str, *, detail: str = "") -> None:
         self.extra = extra
+        suffix = f" ({detail})" if detail else ""
         super().__init__(
             f"This feature needs the '{extra}' extra. "
-            f"Install it with: pip install 'cellgemma-kit[{extra}]'"
+            f"Install it with: pip install 'cellgemma-kit[{extra}]'{suffix}"
         )
 
 
