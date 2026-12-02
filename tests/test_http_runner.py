@@ -211,6 +211,17 @@ def test_request_body_carries_stop_and_add_special_tokens_false(
     assert body["temperature"] == 0.3
 
 
+def test_request_body_pins_top_k_and_top_p_explicitly(
+    server: FakeServer, ready: OpenAICompatRunner
+) -> None:
+    ready.generate(["<bos>x"], GenerationConfig())
+    body = json.loads(server.last.content)
+    assert (body["top_k"], body["top_p"]) == (64, 0.95)
+    ready.generate(["<bos>x"], GenerationConfig(top_k=5, top_p=0.5))
+    body = json.loads(server.last.content)
+    assert (body["top_k"], body["top_p"]) == (5, 0.5)
+
+
 def test_do_sample_false_sends_temperature_zero(
     server: FakeServer, ready: OpenAICompatRunner
 ) -> None:

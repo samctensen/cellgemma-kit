@@ -25,7 +25,15 @@ CANARY_TOKENS: Final = 4
 class GenerationConfig:
     max_new_tokens: int = 8192
     do_sample: bool = True
+    # temperature follows the card's own usage example. It deliberately differs from the 1.0 in
+    # generation_config.json; do not "fix" it to match.
     temperature: float = 0.7
+    # top_k and top_p are the values generation_config.json publishes at DEFAULT_REVISION
+    # (6212145e...): {"temperature": 1.0, "top_k": 64, "top_p": 0.95}. Both runners send them
+    # explicitly so neither path depends on a file being read or on a server default.
+    # Re-measure whenever DEFAULT_REVISION moves.
+    top_k: int = 64
+    top_p: float = 0.95
     seed: int | None = None
 
 

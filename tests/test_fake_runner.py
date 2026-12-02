@@ -20,6 +20,7 @@ def _gen(text: str = "+A") -> RawGeneration:
 def test_generation_config_defaults_match_the_card() -> None:
     c = GenerationConfig()
     assert (c.max_new_tokens, c.do_sample, c.temperature) == (8192, True, 0.7)
+    assert (c.top_k, c.top_p) == (64, 0.95)
     assert c.seed is None
 
 

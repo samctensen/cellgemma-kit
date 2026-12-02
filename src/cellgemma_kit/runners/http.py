@@ -245,6 +245,10 @@ class OpenAICompatRunner:
             "prompt": prompt,
             "max_tokens": config.max_new_tokens,
             "temperature": config.temperature if config.do_sample else 0,
+            # top_k is a vLLM/SGLang/llama.cpp extension, not OpenAI-standard. That matches
+            # this runner's vLLM-shaped contract, which already fails closed on a mismatch.
+            "top_k": config.top_k,
+            "top_p": config.top_p,
             "stop": [STOP_TOKEN],
             "add_special_tokens": False,
         }

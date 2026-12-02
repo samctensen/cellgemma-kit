@@ -241,6 +241,8 @@ class StubModel:
         eos_token_id: list[int],
         pad_token_id: int,
         temperature: float | None = None,
+        top_k: int | None = None,
+        top_p: float | None = None,
     ) -> FakeTensor:
         w = self._w
         assert not self.training, "generate called on a model left in train mode"
@@ -255,8 +257,10 @@ class StubModel:
         assert type(pad_token_id) is int
         if do_sample:
             assert type(temperature) is float
-        elif temperature is not None:
-            msg = "temperature passed with do_sample=False (transformers warns about it)"
+            assert type(top_k) is int
+            assert type(top_p) is float
+        elif (temperature, top_k, top_p) != (None, None, None):
+            msg = "sampling knobs passed with do_sample=False (transformers warns about them)"
             raise AssertionError(msg)
         prompts: list[list[int]] = []
         generated: list[list[int]] = []
@@ -279,6 +283,8 @@ class StubModel:
         }
         if temperature is not None:
             kwargs["temperature"] = temperature
+            kwargs["top_k"] = top_k
+            kwargs["top_p"] = top_p
         w.generate_calls.append(GenerateCall(kwargs, prompts))
         return FakeTensor(rows, self.device)
 
@@ -624,11 +630,19 @@ def test_sampling_passes_the_temperature(world: World, temperature: float) -> No
     assert kwargs["temperature"] == temperature
 
 
-def test_greedy_decoding_does_not_pass_a_temperature(world: World) -> None:
+def test_sampling_passes_top_k_and_top_p_explicitly(world: World) -> None:
+    runner = TransformersRunner()
+    runner.generate(["<bos>x"], GenerationConfig())
+    runner.generate(["<bos>x"], GenerationConfig(top_k=5, top_p=0.5))
+    seen = [(c.kwargs["top_k"], c.kwargs["top_p"]) for c in world.generate_calls]
+    assert seen == [(64, 0.95), (5, 0.5)]
+
+
+def test_greedy_decoding_does_not_pass_sampling_knobs(world: World) -> None:
     TransformersRunner().generate(["<bos>x"], GenerationConfig(do_sample=False, temperature=0.7))
     kwargs = world.generate_calls[0].kwargs
     assert kwargs["do_sample"] is False
-    assert "temperature" not in kwargs
+    assert not {"temperature", "top_k", "top_p"} & kwargs.keys()
 
 
 # --- decoding -------------------------------------------------------------------------------

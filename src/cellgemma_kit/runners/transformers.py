@@ -185,8 +185,11 @@ class TransformersRunner:
             "pad_token_id": self._pad_id,
         }
         if config.do_sample:
-            # Passed only when sampling: transformers warns about a temperature it ignores.
+            # Sampling knobs only when sampling: transformers warns about ones it ignores.
             kwargs["temperature"] = config.temperature
+            # Explicit, so the checkpoint's generation_config.json is not what decides.
+            kwargs["top_k"] = config.top_k
+            kwargs["top_p"] = config.top_p
         with self._torch.inference_mode():
             output = self._model.generate(**inputs, **kwargs)
         width = inputs["input_ids"].shape[1]
