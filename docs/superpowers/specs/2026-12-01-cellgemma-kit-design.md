@@ -83,7 +83,7 @@ src/cellgemma_kit/
   anndata.py           profile_from_anndata, predictions_to_anndata — needs [anndata]
 ```
 
-Dependency direction is strictly downward: `pipeline` → `runners`, `prompt`, `parse`, `decoder` → `context` → `assets`, `registry`, `genes`. Nothing below `pipeline` imports a runner. `runners/transformers.py`, `runners/http.py` and `anndata.py` import their heavy dependency inside the module and raise `MissingExtraError` naming the extra if it is absent; importing `cellgemma_kit` itself never imports torch, transformers, httpx or anndata.
+Dependency direction is strictly downward: `pipeline` → `runners`, `prompt`, `parse`, `decoder` → `context` → `assets`, `registry`, `genes`. Nothing below `pipeline` imports a runner. `runners/transformers.py`, `runners/http.py` and `anndata.py` import their heavy dependency inside the module and raise `MissingExtraError` naming the extra if it is absent; importing `cellgemma_kit` itself never imports torch, transformers, httpx2 or anndata.
 
 ### 2.1 The coupling, expressed in types
 
@@ -155,11 +155,13 @@ def modalities_of(p: Perturbation) -> frozenset[Modality]: ...
 # registry.py
 @dataclass(frozen=True, slots=True)
 class DecoderSpec:
-    name: str                              # directory name under decoders/, and key in controls_sample.json
+    name: str                              # directory name under decoders/
     modalities: frozenset[Modality]        # what this decoder may be paired with
     keyed_by: Literal["dataset", "cell_line"]
     card_alias: str | None                 # e.g. "nadig/replogle" for the four cell-line decoders
     description: str
+    has_bundled_controls: bool             # R2: k562 and tahoe only
+    genetic_label: Literal["knockdown", "activation"] | None   # R4: "activation" for norman
 
 DECODERS: Mapping[str, DecoderSpec]        # 13 entries, see table below
 
@@ -182,7 +184,20 @@ The last split is from the card's dataset descriptions [raw-card]: Parse 10M PBM
 stimulation screens; TISCH2 is "patient tumor microenvironment single-cell profiles from clinical cohorts treated with
 clinical therapies." The card groups all three under one heading, which is what made this look unresolved.
 
-`decoders_for` never auto-picks. For a genetic perturbation it returns six candidates and the caller chooses; choosing a cell line is a scientific decision the kit must not make silently.
+`decoders_for` never auto-picks; choosing a cell line is a scientific decision the kit must not make silently.
+
+**Superseded during Task 4.** This section originally said a genetic perturbation returns
+six candidates. That predates `GeneActivation`, added in Task 3 once Task 0 established
+that `norman` uses the label `Gene activation:`. Selection now filters on `genetic_label`
+as well as modality:
+
+| Perturbation | Candidates |
+|---|---|
+| `GeneKnockdown` | `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc` — five, `norman` excluded |
+| `GeneActivation` | `norman` only |
+| `Combination` of a knockdown and an activation | `()` — no single decoder handles both directions |
+| `RawPerturbation(modality="genetic")` | all six, since raw text declares no direction |
+| `Combination` mixing modalities (drug + knockdown) | `()` |
 
 ```python
 # profile.py
@@ -211,7 +226,6 @@ class DecoderContext:
     revision: str                          # resolved 40-char commit SHA
     genes: GeneIndex
     mean_delta: NDArray[np.float32]        # (G,), aligned to genes
-    mean_delta_coverage: float             # fraction of genes that had an entry in mean_delta_global.json
     decoder: "ExpressionDecoder"
     n_controls: int
 
@@ -236,13 +250,13 @@ class Prompt:
     baseline: NDArray[np.float32]
     n_source_genes: int                    # <= TOP_K; < TOP_K means the profile was sparse
     n_baseline_genes: int
-    validated: bool                        # False iff a RawPerturbation was used or strict=False let something through
+    validated: bool                        # False iff a RawPerturbation was used
 
 def render_perturbation(p: Perturbation, *, kg: "KGLookup") -> str: ...
 def ranked_gene_sentence(values: NDArray[np.float32], genes: GeneIndex, *, k: int = TOP_K) -> tuple[str, int]: ...
 def wrap_chat(body: str) -> str: ...
 def build_prompt(cell: CellProfile, perturbation: Perturbation, ctx: DecoderContext, *,
-                 kg: "KGLookup | None" = None, strict: bool = True) -> Prompt: ...
+                 kg: "KGLookup | None" = None) -> Prompt: ...
 ```
 
 `KGLookup` is `Protocol` with `def sentence(self, gene: str) -> str` (raises `MissingKGSentenceError`). `kg=None` uses the default `KGStore`; it is only touched if the perturbation contains a `GeneKnockdown` or `Cytokine`, so small-molecule work never downloads the 30.8 MB file.
@@ -283,7 +297,7 @@ class ParseReport:
     unknown: tuple[str, ...]               # well-formed +/-SYMBOL not in the dataset gene list
     malformed: tuple[str, ...]             # tokens with no leading + or -
     duplicates: tuple[str, ...]            # same gene, same sign, seen again (later ones dropped)
-    sign_conflicts: tuple[str, ...]        # same gene with both signs (first occurrence kept)
+    sign_conflicts: tuple[str, ...]        # same gene with both signs (first occurrence kept — deviation (d))
     truncated: bool                        # finish_reason == "length"
     @property
     def kept_fraction(self) -> float: ...
@@ -293,12 +307,14 @@ class RankedResponse:
     raw_text: str
     calls: tuple[GeneCall, ...]            # original emission order
     report: ParseReport
+    def __post_init__(self) -> None: ...   # refuses inconsistent ranks / n_calls
+    def decoder_features(self) -> tuple[tuple[float, float, float, float], ...]: ...
     @property
-    def up(self) -> tuple[GeneCall, ...]: ...
+    def up(self) -> tuple[GeneCall, ...]: ...    # for inspection — len() is NOT n_up
     @property
-    def down(self) -> tuple[GeneCall, ...]: ...
+    def down(self) -> tuple[GeneCall, ...]: ...  # for inspection — len() is NOT n_down
 
-def parse_response(text: str, genes: GeneIndex, *, finish_reason: FinishReason = "stop",
+def parse_response(text: str, genes: GeneIndex, *, finish_reason: FinishReason,   # required — see below
                    strict: bool = True) -> RankedResponse: ...
 ```
 
@@ -318,8 +334,26 @@ class ExpressionDecoder:
         # features (N, input_dim), control (N,) -> delta (N,)
 
 def featurize(response: RankedResponse) -> NDArray[np.float32]: ...          # (N, 12)
-def decode(response: RankedResponse, prompt: Prompt, ctx: DecoderContext) -> "Prediction": ...
+def decode(response: RankedResponse, prompt: Prompt, ctx: DecoderContext, *,
+           runner: str = "unspecified", generation: GenerationConfig | None = None,
+           runner_validated: bool = True) -> "Prediction": ...
 ```
+
+`decode` always builds the `Provenance` itself and takes no `provenance` argument. Seven of
+its nine fields are derivable here — `kit_version`, `repo`, `revision`, `decoder` and
+`genes_fingerprint` from `ctx`, `control_origin` from `prompt.cell.origin`, and
+`prompt_validated` from `prompt.validated and runner_validated` — so only `runner` and
+`generation` come from the caller, and a caller cannot misreport a field it cannot supply.
+
+An earlier draft let `CellGemma` pass a whole `Provenance` in, with `decode` comparing two
+of its fields. That was worse than it looks: `decode` refuses a `prompt.revision` that
+disagrees with `ctx` and would have accepted a `provenance.revision` that does, so
+`to_dict()` could emit an audit record contradicting the computation that produced it.
+
+`prompt_validated` has two independent sources, which is why `runner_validated` is a
+separate parameter: the prompt's own `validated` is false when a `RawPerturbation` was
+used, and the runner's is false for an un-preflighted server. Its default `True` matches
+the `getattr(runner, "validated", True)` policy for a runner that does not report one.
 
 Stage-2 semantics [raw-card, verified against the card's torch module]:
 
@@ -336,8 +370,20 @@ Stage-2 semantics [raw-card, verified against the card's torch module]:
   else `c * (exp(min(x / c, 88)) - 1)`; then `+ eps`.
 - `predicted = baseline + residual` (residual is zero for genes the LM did not list); `lfc = predicted - control`. Since
   inputs are log1p-transformed, that difference is already a log fold change.
-- The NumPy port must read `running_mean`, `running_var`, `weight`, `bias` and `eps` for the BatchNorm from the
+- The NumPy port must read `running_mean`, `running_var`, `weight` and `bias` for the BatchNorm from the
   safetensors and apply the eval-mode affine transform; there is no training path to replicate.
+
+  > **Corrected in Task 9.** This line originally also said to read `eps` from the
+  > safetensors. There is no such tensor — `eps` is a constructor argument to
+  > `nn.BatchNorm1d`, not state, so it is never serialised. The real `k562` checkpoint
+  > holds 18 tensors and none is named `eps`. The port hardcodes torch's default of
+  > `1e-5`, which is what the card's unmodified `nn.BatchNorm1d(...)` call uses, and
+  > golden parity corroborates it to 1.2e-6.
+  >
+  > The same checkpoint stores the BatchNorm **twice**, under both `bn0.*` and `mlp.0.*`,
+  > with byte-identical values — an artefact of the card's module being registered under
+  > two names (`layers = [self.bn0]`, then `self.mlp = nn.Sequential(*layers, …)`). The
+  > port loads `mlp.0.*` and raises if the `bn0.*` copy ever disagrees.
 
 ```python
 # prediction.py
@@ -363,6 +409,7 @@ class Prediction:
     response: RankedResponse
     prompt: Prompt
     provenance: Provenance
+    tag: str | None                        # echoed from PredictionRequest.tag; None from predict()
     def top(self, n: int = 20, *, by: Literal["lfc", "rank"] = "lfc") -> list[tuple[str, float]]: ...
     def to_dict(self, *, arrays: bool = True) -> dict[str, Any]: ...      # JSON-safe, for queues
 ```
@@ -373,7 +420,9 @@ class Prediction:
 class GenerationConfig:
     max_new_tokens: int = 8192
     do_sample: bool = True
-    temperature: float = 0.7
+    temperature: float = 0.7      # the card's example; deliberately NOT the file's 1.0
+    top_k: int = 64               # from generation_config.json at DEFAULT_REVISION
+    top_p: float = 0.95           # likewise
     seed: int | None = None
 
 @dataclass(frozen=True, slots=True)
@@ -383,10 +432,39 @@ class RawGeneration:
     prompt_tokens: int | None
     completion_tokens: int | None
 
+@runtime_checkable
 class Runner(Protocol):
     name: str
     def generate(self, wrapped_prompts: Sequence[str], config: GenerationConfig) -> list[RawGeneration]: ...
 ```
+
+**Both runners send every sampling parameter explicitly.** `generation_config.json` at the pinned revision publishes `{"do_sample": true, "temperature": 1.0, "top_k": 64, "top_p": 0.95}`. `transformers` reads that file locally; a served OpenAI-compatible endpoint applies whatever *it* defaults to. If the kit sent only `temperature`, the two paths would sample differently with no error and no sign to the user — someone comparing a local run against their GPU box would get different gene lists and nothing would say why. So `top_k` and `top_p` live on `GenerationConfig` with the checkpoint's published values and are sent on both paths, and neither depends on a file being read or a server default being what we hoped. Re-measure if `DEFAULT_REVISION` moves. (`top_k` is a vLLM/SGLang/llama.cpp extension rather than OpenAI-standard, which is consistent with §5.3 targeting a vLLM-shaped contract and failing closed on mismatch.)
+
+`temperature` stays at the card's example value of 0.7 rather than the file's 1.0; that divergence is deliberate and pinned by a test.
+
+```python
+
+@runtime_checkable
+class ValidatedRunner(Runner, Protocol):
+    validated: bool
+```
+
+`validated` says whether this runner has proved the server will see the prompt bytes
+the kit built — same tokenizer, no chat template re-application, no silent truncation.
+`FakeRunner` and `TransformersRunner` set it `True`; `OpenAICompatRunner` sets it `False`
+when constructed with `preflight=False`, because nothing then checks those guarantees. It
+flows to `Provenance.prompt_validated`, so a prediction made against an unverified server
+is marked as one.
+
+**`Runner` is the admission contract and `ValidatedRunner` is a narrowing query, never
+the gate.** An earlier draft of this document put `validated` on `Runner` itself and
+called it an "optional member, read with `getattr`". That is a contradiction: a
+`runtime_checkable` Protocol's `isinstance` checks attribute presence, and a static
+`Runner` annotation requires every declared member, so a third-party runner carrying only
+`name` and `generate` would be rejected both ways — exactly the runner the `getattr` was
+meant to admit. Two protocols say the real thing: everything must be a `Runner`, and a
+runner *may also* report its validation state. `CellGemma` still reads
+`getattr(runner, "validated", True)`, so an unannotated runner is assumed validated.
 
 ```python
 # pipeline.py
@@ -479,12 +557,12 @@ CellGemmaKitError
 
 | Install | Adds | Why |
 |---|---|---|
-| base | `numpy`, `huggingface_hub`, `safetensors` | Arrays are unavoidable; `hf_hub_download` is the asset path; `safetensors.numpy.load_file` reads decoder weights without torch. sqlite and json are stdlib. |
-| `[http]` | `httpx` | Served-endpoint runner. Deliberately **not** the `vllm` package: that is a Linux/CUDA server, will not install on Sam's Mac, and the client needs nothing from it. |
+| base | `numpy`, `huggingface_hub`, `safetensors`, `filelock` | Arrays are unavoidable; `hf_hub_download` is the asset path; `safetensors.numpy.load_file` reads decoder weights without torch. sqlite and json are stdlib. **`filelock` added in Task 6** — already transitive via `huggingface_hub`, but the cache's cross-process build lock imports it directly, and §4.3 relies on it. Declaring what you import adds no install, only honesty about it. |
+| `[http]` | `httpx2` | Served-endpoint runner. Deliberately **not** the `vllm` package: that is a Linux/CUDA server, will not install on Sam's Mac, and the client needs nothing from it. |
 | `[torch]` | `torch`, `transformers`, `accelerate` | Local runner, matching the card's install line. No upper pins; lower bounds set to whatever the GPU smoke test passes on (the card pins nothing). |
 | `[anndata]` | `anndata` (brings pandas, scipy) | Adapter only. |
 | `[all]` | all three | |
-| dev group | `pytest`, `hypothesis`, `respx` or httpx mock transport, `ruff`, `pyright`, plus `torch` CPU wheel in one optional CI job for decoder parity regeneration | |
+| dev group | `pytest`, `hypothesis`, `respx` or httpx2 mock transport, `ruff`, `pyright`, plus `torch` CPU wheel in one optional CI job for decoder parity regeneration | |
 
 Rejected for the base install: `pyarrow`/parquet (large wheel for a key→string lookup that sqlite does for free), `pandas`, `platformdirs` (one function; an env var plus `~/.cache` covers it), `pydantic` (frozen dataclasses suffice; the values are arrays).
 
@@ -496,14 +574,28 @@ The base install is what a queue worker or web backend imports. The consequence 
 
 ### 4.1 What is needed when
 
+> **Corrected by the Task 0 verification spike (2026-12-01).** The table below originally
+> made `controls_sample.json` mandatory for every prediction, on the belief that it was the
+> only source of each dataset's gene list. That is wrong: the file covers **only `k562` and
+> `tahoe`**. The gene list for all 13 decoders comes from `decoders/<name>/mean_delta_global.json`
+> key order, verified against both datasets where the two sources overlap — identical set and
+> identical order. See ledger rulings R1 and R2. The corrected table follows.
+
 | Asset | Size | Needed for | Fetched |
 |---|---|---|---|
-| `controls_sample.json` | 65.2 MB | **Every prediction** — it is the only known source of each dataset's gene list [card-summary], not just of example cells | First `load_context` of any decoder |
-| `decoders/<name>/{config.json, mean_delta_global.json, model.safetensors}` | ~0.6 MB each | Every prediction with that decoder | First `load_context(name)` |
+| `decoders/<name>/{config.json, mean_delta_global.json, model.safetensors}` | ~0.6 MB each | **Every prediction** with that decoder — `mean_delta_global.json` yields both the gene list and the mean-shift vector | First `load_context(name)` |
 | `kg_sentences.json` | 30.8 MB | Only genetic and cytokine perturbations | First KG lookup |
+| `controls_sample.json` | 65.2 MB | **Optional** — 100 bundled control cells for `k562` and `tahoe` only; nothing for the other 11 decoders | First request for a bundled control cell |
 | LM weights + tokenizer | 15.5 GB | Only `TransformersRunner` | By transformers, never by `assets/` |
 
-This revises the brief's framing: `controls_sample.json` is not an optional sample file, it is mandatory. A client doing only small-molecule work downloads ~66 MB once; a genetic screen ~97 MB.
+This is a better outcome than the original framing. The mandatory per-prediction asset is
+now **590 kB**, not 65 MB. A caller supplying their own `CellProfile` for a small-molecule
+screen downloads under a megabyte; one using a bundled `k562` control downloads ~66 MB; a
+genetic screen on bundled cells ~97 MB.
+
+The cost is that **eleven of thirteen decoders ship no control cells**, so using them
+requires the caller's own baseline profile — which makes design §9 question 2 (user-supplied
+profiles in v1) no longer optional. They are the only way to reach most of the model.
 
 ### 4.2 Fetching
 
@@ -546,7 +638,7 @@ ${CELLGEMMA_KIT_CACHE:-${XDG_CACHE_HOME:-~/.cache}/cellgemma-kit}/
 - **Invalidation:** keyed by revision and `SCHEMA`; bumping `SCHEMA` in a kit release rebuilds. No TTLs.
 - **Transcode-time validation**, each failing with `AssetSchemaError`: every dataset has `genes` and `cells`; every cell's `expression` length equals the gene count; symbols are unique after uppercasing; values finite and non-negative.
 
-`load_context` additionally checks that the decoder name exists both as a `decoders/<name>/` directory and as a key in the controls file, and reports `mean_delta_coverage`. What to do with a dataset gene that has no `mean_delta_global` entry (treat as zero, or fail) is **not known** from the card; the design treats it as zero and raises if coverage is below 0.99, pending verification.
+`load_context` additionally checks that the decoder name exists as a `decoders/<name>/` directory. (A paragraph here once described a `mean_delta_coverage` report and a 0.99 floor, and a check against the controls file's keys for every decoder. Both were voided by the Task 0 correction in §4.1 and ruling R3 in §9: the gene list *is* the `mean_delta_global.json` key list, so coverage is 1.0 by construction, and only `k562` and `tahoe` have a controls file to compare against.)
 
 ---
 
@@ -560,7 +652,9 @@ All runners must guarantee, and prove at construction time (`RunnerPreflightErro
 
 1. The wrapped prompt tokenises with exactly one BOS, at position 0.
 2. `<turn|>` is a single known token and is a stop condition alongside EOS.
-3. A canary such as `+TP53 -MYC` tokenises to the expected small number of tokens — evidence that the gene-extended vocabulary is the one actually loaded.
+3. The canary `+TP53 -MYC` tokenises to **exactly 4** tokens — evidence that the gene-extended vocabulary is the one actually loaded.
+
+   Measured against `tokenizer.json` at the pinned revision `6212145e0131d3744171739ea5232afc6aaa7c76`: `['+', 'TP53', '▁-', 'MYC']`. The vocabulary holds 282240 tokens against stock Gemma 3's 262144, and every gene symbol sits in the added range (`TP53` 278352, `MYC` 277135, `EGFR` 272125, `BRCA1` 280167) while `+` (236862) and `▁-` (753) are ordinary stock tokens. On a stock vocabulary `TP53` and `MYC` each split into two or more pieces, putting the canary at six or more — so a `<= 6` bound would pass the very vocabulary this check exists to reject, and the test must be equality. Re-measure if `DEFAULT_REVISION` moves.
 4. No chat template, system prompt or thinking token is applied by the runner or the server.
 
 And per request: `prompt_tokens + max_new_tokens <= 16384`, else `ContextOverflowError` before generation. Truncation is reported through `finish_reason="length"`, never hidden.
@@ -625,6 +719,14 @@ Public, in the base install, so the screening runner's own tests can drive the f
 
 The failure this kit exists to prevent is a well-formed call that yields a plausible, wrong gene list. So the rule is: **strict by default, every relaxation is explicit and is recorded on the result.**
 
+**`strict` applies to response parsing only, and `build_prompt` takes no such flag.** Every
+refusal in §6.1 guards against a prompt the model would answer confidently and wrongly, so
+none of them is safe to relax; a `strict=False` parameter there would be accepted and
+ignored, which is itself the failure this kit exists to prevent. A caller who wants to
+bypass a prompt-level refusal uses `RawPerturbation`, which is explicit and is recorded as
+`validated=False` on the result. `CellGemma(strict=...)` therefore reaches `parse_response`
+and nothing else.
+
 ### 6.1 Refused before generation
 
 | Check | Error |
@@ -654,7 +756,52 @@ Deliberately **not** validated: whether the gene being knocked down is expressed
 - Golden tests pin whole prompts (section 7).
 - `RawPerturbation` skips the perturbation-specific checks but not the structural ones, and sets `validated=False`, which flows to `Provenance.prompt_validated`.
 
-Ranking uses a stable descending sort (ties broken by gene index) so prompts are reproducible across NumPy versions. The card uses `np.argsort(v)[::-1]` [card-summary], whose tie order is unspecified; this is a deliberate, tiny deviation, and the golden test in section 7 measures whether it ever changes a real prompt.
+> **Withdrawn in Task 11 — the measurement this paragraph asked for came back against it.**
+> The original text proposed a stable descending sort with ties broken by gene index, so
+> prompts would be reproducible across NumPy versions, and called it "a deliberate, tiny
+> deviation" whose effect the golden test would measure. It measured it:
+>
+> ```
+> k562:  100/100 cells where the two orderings differ
+> tahoe: 100/100 cells where the two orderings differ
+> ```
+>
+> **Every single real cell.** Expression vectors are full of repeated small values, so ties
+> at the top-1000 boundary are ubiquitous rather than rare. The deviation would have changed
+> the `Source:` line of every prompt the library ever built, and none of them would have
+> matched what Google's code produces.
+>
+> `ranked_gene_sentence` therefore uses the card's `np.argsort(v)[::-1]` verbatim. Tie order
+> is NumPy's and is formally unspecified: it matches on numpy 2.5.5 arm64 and is unverified
+> on other builds or architectures. That residual risk is real but strictly smaller than
+> being wrong everywhere by construction, and the 200-cell `prompt_sentence` network test is
+> the tripwire — it compares against Google's own precomputed strings, so a NumPy change in
+> tie order fails it loudly.
+>
+> The lesson generalises: "reproducible across versions" sounded like a free improvement and
+> was a rewrite of the thing we were trying to reproduce.
+>
+> **How exposed is the residual?** Measured during Task 11's review. `np.argsort` with the
+> default kind is not stable, and NumPy 2.x dispatches 32-bit argsort to x86-simd-sort on
+> AVX2/AVX-512, which may order ties differently from arm64:
+>
+> ```
+> default-vs-stable argsort differs in 100/100 cells, both datasets
+> ~5,500 tied values per k562 cell, ~7,300 per tahoe cell
+> ```
+>
+> Roughly a third of expressed genes are tied, so tie order is not a corner case — it is
+> most of the ranking. **But there is a real cross-platform oracle, and it passes.** The
+> bundled control cells ship a `prompt_sentence` field that Google generated, and the
+> 200-cell network test asserts our ranking reproduces it exactly. That is our NumPy on
+> this architecture agreeing with whatever produced Google's strings, on 200 real cells —
+> positive evidence rather than proof, and far better than the goldens alone, which were
+> captured by running the card's code on this same machine and so cannot speak to
+> portability at all.
+>
+> **The action is CI, not code.** The 200-cell test must run on x86 as well as arm64;
+> it is the tripwire and it currently runs only on whichever host invokes `-m network`.
+> Carried into the CI note for Task 18.
 
 ### 6.3 Caught after generation
 
@@ -685,7 +832,7 @@ Four tiers. Tiers 1–2 are the default `pytest` run and need neither network no
 - *Decoder parity.* Run the card's torch `ExpressionDecoder` with the real `k562` weights on a handful of fixed synthetic ranked lists; commit inputs and outputs as `.npy`. The NumPy port must match within 1e-5. The real 12 kB weights file can be vendored into the test fixtures (Apache 2.0, with attribution) so this runs offline.
 - A capture script regenerates both when `DEFAULT_REVISION` moves; a diff in the goldens is then a reviewed event rather than a surprise.
 
-**Tier 3 — integration, marked `network`.** Real `HubSource` against the pinned revision: all 13 registry names exist as decoder directories and as keys in `controls_sample.json`; every decoder's config loads; `mean_delta_coverage` is recorded per decoder; offline re-run succeeds from cache. Run on demand and on a schedule, not per commit.
+**Tier 3 — integration, marked `network`.** Real `HubSource` against the pinned revision: all 13 registry names exist as decoder directories and every decoder's config loads (the controls-file keys exist for `k562` and `tahoe` only; coverage is 1.0 by construction, ruling R3); offline re-run succeeds from cache. Run on demand and on a schedule, not per commit.
 
 **Runner tests without hardware.**
 - `OpenAICompatRunner`: an in-process mock transport asserts the exact request body (endpoint, `add_special_tokens: false`, stop, seed), exercises preflight pass/fail, retry-on-5xx, no-retry-on-200, concurrency bound, and `finish_reason` mapping.
@@ -726,7 +873,87 @@ Most consequential first. Each has the default this design assumes if unanswered
 
 4. **Will this be published (PyPI, public repo)?** Affects vendoring the real `k562` weights into test fixtures (permitted under Apache 2.0, but a choice), the "unofficial, not affiliated with Google" wording a name containing "CellGemma" needs, and how much documentation counts as done. *Default: private repo, built to be publishable.*
 
-5. **Are the three deliberate deviations from the card's snippet acceptable?** (a) Stable tie-breaking in gene ranking, where the card's `np.argsort(v)[::-1]` leaves tie order unspecified; (b) first-occurrence-wins for duplicate output genes, where the card's fancy-index assignment silently lets the *last* win; (c) treating a dataset gene missing from `mean_delta_global.json` as zero and raising below 0.99 coverage, where the card raises `KeyError` on the first one. *Default: yes to all three, with the golden test reporting whether tie-breaking ever changes a real prompt.* The alternative is bug-for-bug compatibility, which would make the goldens trivially green but ship the card's silent-failure behaviour to callers.
+5. **Are the three deliberate deviations from the card's snippet acceptable?** (a) Stable tie-breaking in gene ranking; (b) first-occurrence-wins for duplicate output genes, where the card's fancy-index assignment silently lets the *last* win; (c) treating a dataset gene missing from `mean_delta_global.json` as zero and raising below 0.99 coverage, where the card raises `KeyError` on the first one. *Default: yes to all three, with the golden test reporting whether tie-breaking ever changes a real prompt.*
+
+   > **Resolved — only (b) survives.** Sam approved all three. Two were then withdrawn on
+   > evidence rather than opinion:
+   >
+   > - **(a) withdrawn in Task 11.** The golden test did the job it was asked to do and
+   >   reported that stable tie-breaking changes the `Source:` line of **200 of 200** real
+   >   cells. See §6.2. The card's `np.argsort(v)[::-1]` is used verbatim.
+   > - **(c) deleted in Task 0 (ruling R3).** Once the gene list was found to *be* the
+   >   `mean_delta_global.json` key list, a gene could not be absent from it, so the
+   >   coverage concept and its floor were unreachable by construction.
+   >
+   > **(b) stands**, and is the one place the kit deliberately behaves better than the card:
+   > an earlier rank is the stronger call, so keeping the first occurrence of a duplicated
+   > gene is right where the card's last-wins is an accident of `numpy` fancy indexing.
+   >
+   > **(d) added in Task 12 — sign conflicts.** The implementer found a fourth divergence
+   > the design had not noticed it was specifying. When the model emits a gene with *both*
+   > signs, the card builds every up row and then every down row, so at
+   > `residual_vec[idxs] = deltas` the **down** call always wins. The kit keeps the
+   > **first emission**, whichever sign that is.
+   >
+   > Kept, for consistency rather than parity: a caller told "the first occurrence wins"
+   > should not need a footnote saying "except when the signs differ, in which case the
+   > down one wins regardless of order". The card's behaviour here is an artefact of loop
+   > order, not a decision. The divergence is tightly bounded — Task 12 verified that
+   > `decoder_n_up` and `decoder_n_down` still match the card exactly, so every decoder
+   > *feature* is identical and only the residual value at one gene differs, in the
+   > pathological case where the model contradicts itself. `ParseReport.sign_conflicts`
+   > names the gene, so it is never silent.
+
+**`finish_reason` is required, changed in Task 12.** It originally defaulted to `"stop"`.
+A default that means "not truncated" silently disables a *fatal* guard for any caller who
+forgets to forward the runner's value — and truncation is fatal here rather than merely
+lossy, because a cut-off list has wrong `n_up`/`n_down`, which are decoder features, so
+**every** decoded value is wrong and not just the missing tail. A parameter whose default
+quietly turns off a correctness check is the shape this library exists to eliminate.
+There are few call sites; making each one state what it knows costs nothing.
+
+**`RankedResponse` carries invariants and emits its own feature rows.** Two API-boundary
+hazards found in Task 12's review, both closed by removing the choice rather than
+documenting it:
+
+- `len(response.up)` is **not** the decoder's `n_up`, and nothing stopped a caller using
+  it. `RankedResponse.decoder_features()` now returns `(is_up, rank, n_up, n_down)` per
+  call, so a consumer never picks a count. Task 13 appends
+  `TASK_MEAN_GLOBAL_RESIDUAL` to reach the 12-wide row.
+
+  > **This is mitigation, not removal — stated plainly because the difference matters.**
+  > `up` and `down` stay public and still have a `len()`. Removal was considered and
+  > rejected: they are genuinely useful for inspecting a result ("which genes went up?"),
+  > and the alternatives are worse — turning them into methods only moves the trap to
+  > `len(r.up())`, and a collection type without `__len__` is hostile for no gain.
+  >
+  > The real guard is downstream and must not be skipped: **Task 13 carries a mandatory
+  > parity test of its full feature matrix against the card's, on `+MYC +MYC +EGFR`**,
+  > the case where `len(up)` is 2 and `n_up` is 3. That test fails if a consumer picks
+  > the wrong count; a docstring does not.
+  >
+  > **And Task 13 must scatter by `(direction, rank)`, never by row position.** Because
+  > duplicate rows are dropped, `decoder_features()` is *shorter* than the card's matrix —
+  > 3 rows against 4 for `+MYC +MYC +EGFR -TP53` — so row *i* here is not row *i* there.
+  > Task 12's parity test already encodes the correct mapping; reuse it rather than
+  > re-deriving it.
+- `RankedResponse` was freely constructible with inconsistent values — ranks past their
+  counts, `n_calls` disagreeing with `len(calls)`. `__post_init__` now refuses those, so
+  accidental inconsistency is impossible (forgery is not the threat model).
+
+**Correction to the counts property.** The design and brief said the `ParseReport` counts
+sum to `n_tokens` over four buckets. They do not: `sign_conflicts` is a fifth bucket and
+the identity is false without it — `"+MYC -MYC"` is the smallest counterexample. Task 12
+tested the five-bucket sum over arbitrary token soup with `hypothesis`.
+
+**A field-naming hazard worth keeping.** `len(response.up)` is **not** the `n_up` the
+decoder wants. Duplicates and sign-conflicted tokens are dropped from `calls` but still
+take a rank and still count toward the card's `len(up)`. `ParseReport` therefore exposes
+`decoder_n_up` / `decoder_n_down` separately, and Task 13 must use those. Verified:
+
+```
+'+MYC +MYC +EGFR'  card n_up=3  decoder_n_up=3  len(r.up)=2   EGFR keeps rank 2
+```
 
 ---
 
@@ -744,7 +971,7 @@ worth doing but is now mostly about the JSON files, not the card.
 | 4 | Full 40-char SHA for `DEFAULT_REVISION` | Short hash `6212145` only | ❌ To capture |
 | 5 | Preamble text, exact bytes | **Now reproduced verbatim in section 2.2** | ✅ Verified |
 | 6 | Exact separators in body assembly | Three `\n\n`, then a single `\n` before `Target: ` | ✅ Verified |
-| 7 | Cytokine format | Gene symbol, then that gene's KG sentence, **no label prefix** (card: write IFN-γ as `IFNG` plus its sentence) | ⚠️ Prefix resolved; the literal separator (space vs newline) is still not shown |
+| 7 | Cytokine format | **The KG sentence alone** — it already begins with the symbol. See below. | ⚠️ Well-evidenced but unprovable; no golden exists for cytokine |
 | 8 | Clinical format | Plain-text treatment name, **no label prefix** | ⚠️ Confirmed in prose; no worked example |
 | 9 | Combination separator | Each part in full, one after another; a dual knockdown is two `Gene knockdown:` entries in a row | ⚠️ Confirmed in prose; literal separator still assumed newline |
 | 10 | `norman` prompt prefix | Card confirms Norman is CRISPR **activation** yet documents only `Gene knockdown:`. The tension is real, not a misreading. | ❌ Genuinely open — ask Google or test empirically |
@@ -754,11 +981,72 @@ worth doing but is now mostly about the JSON files, not the card.
 | 14 | Do all 13 decoder configs share `input_dim: 12`? | Only `k562` read (`{"input_dim": 12, "hidden_dims": [32,32,32]}`). The 12 = 4 + 8 one-hot decomposition makes a shared value very likely. | ❌ Needs the files — spike item |
 | 15 | Dataset genes absent from `mean_delta_global.json` | **Corrected:** the card does `mean_deltas[g] for g in genes`, a direct index — so it raises `KeyError`. Assuming zero is a *third* deliberate deviation, not a gap-fill. | ⚠️ Card behaviour known; our deviation needs Sam's sign-off (see open question 5) |
 | 16 | Control cell count per dataset; stored already normalised | Card consumes `cell["expression"]` as-is | ⚠️ Usage confirmed; counts need the file |
-| 17 | Per-dataset normalisation recipe (scale factor) | Card gives the general recipe — pseudobulk, protein-coding subset, library-size normalise, log1p — but **no scale factor** | ❌ Confirmed not published; feeds open question 2 |
+| 17 | Per-dataset normalisation recipe (scale factor) | **Partly answered in Task 8 — measured, not published.** Each dataset is normalised to a *fixed, dataset-specific* library size, not to CP10k or CPM. See below. | ⚠️ Measured for the two decoders with controls; unknowable for the other eleven |
 | 18 | Concentration units seen in training | Only `uM` demonstrated | ❌ Unchanged |
 | 19 | vLLM/SGLang support; `add_special_tokens` and tokenize-endpoint behaviour | Assumed for vLLM | ❌ Needs GPU — the one item that could force a redesign |
 | 20 | `hf_hub_download` offline behaviour at a full-SHA revision | Long-standing behaviour | ❌ Cheap to confirm in the integration test |
 | 21 | MPS viability | No claim made | ❌ Unchanged |
+
+### Row 17 in detail — the normalisation scale, measured during Task 8
+
+Summing `expm1` over every bundled control cell gives an exactly constant library size
+per dataset, with zero variance across all 100 cells:
+
+| Dataset | Library size | Max `log1p` value |
+|---|---|---|
+| `k562` | **12,142** | 6.66 |
+| `tahoe` | **1,543** | 3.34 |
+
+So each dataset was library-size normalised to a **fixed, dataset-specific target** — not
+CP10k (9.21 max) and not CPM (13.82 max). The values are not round numbers, which is what
+`scanpy.pp.normalize_total(target_sum=None)` produces: it normalises to the *median*
+library size of the source data. That is almost certainly the recipe.
+
+**Why this matters, and where it does not.** Scale is irrelevant to stage 1 and decisive
+for stage 2:
+
+- The prompt's `Source:` and `Mean Global prediction:` lines are **ranked gene lists**, and
+  ranking is invariant under any monotonic rescaling. A profile normalised to the wrong
+  target still produces a byte-identical prompt.
+- `ExpressionDecoder` takes the baseline expression value as a **numeric feature**. A
+  mis-scaled profile therefore yields wrong decoded expression and LFC while the prompt
+  that produced it was perfectly correct — a silent error of exactly the kind this
+  library exists to prevent, and one no prompt-level test can catch.
+
+**Consequences for later tasks:**
+
+- **Task 13 / 18:** `profile_from_anndata(counts=True)` must normalise to the *decoder's*
+  target, not a convention of its own. For `k562` and `tahoe` that target is discoverable
+  at runtime — sum `expm1` over any bundled control. For the other eleven decoders it is
+  not discoverable at all, and those are precisely the decoders that *require* a
+  user-supplied profile. Document the limitation rather than guessing a number.
+- **Task 8:** this confirms the raw-count ceiling. The largest real value is 6.66, so a
+  ceiling of 15 has roughly an order of magnitude of headroom while still rejecting
+  unlogged CP10k data.
+
+### Row 7 in detail — the cytokine format, and what the KG sentences actually look like
+
+The card says to "write IFN-γ as `IFNG` plus its sentence", which reads as concatenation.
+Inspecting the real `kg_sentences.json` shows why it probably is not:
+
+```
+IFNG: 'IFNG\nIFNG functional IFNGR1\nIFNG functional IFNGR2\nIFNG function…'
+TNF:  'TNF\nTNF functional TNFRSF1A\nTNF functional NFKB1\nTNF functional …'
+IL6:  'IL6\nIL6 functional IL2\nIL6 functional IL6R\nIL6 functional IL6ST\n…'
+```
+
+Two things neither the card nor the brief mentioned. **The sentence's first line *is* the
+bare symbol**, so literal concatenation yields `IFNG\nIFNG\nIFNG functional …` with the
+symbol duplicated. And **KG sentences are multi-line**, which is why the prompt body
+contains newlines inside the perturbation section and why `build_prompt`'s structural
+re-parse cannot simply split on `\n`.
+
+The kit therefore renders the sentence alone. The card's wording most plausibly means
+"use the symbol form `IFNG` rather than the display name IFN-γ, and its sentence" — not
+string concatenation. This is **evidence, not proof**: no cytokine golden exists, the
+preprint has no worked example, and the two decoders affected are `parse` and `dong`.
+It is one line to flip if a cytokine golden ever becomes available, and Task 19's GPU run
+is the natural place to test both forms against the model.
 
 Also noted from the raw card, not previously flagged: the YAML frontmatter declares `base_model: google/gemma-4-E4B-it`
 (the instruction-tuned checkpoint) while the body prose links the base `gemma-4-E4B`. Nothing in this design depends on
@@ -792,4 +1080,4 @@ could force a redesign of section 5.3.
 | Strictness | Raise by default | Warn by default | The whole point is that the default path cannot silently produce a wrong list. |
 | Decoder choice | Caller must name it | Auto-select from perturbation | Picking a cell line is a scientific decision. |
 | Served endpoint | `/v1/completions` | `/v1/chat/completions` | Chat would re-template a hand-built wrapper. |
-| `[http]` extra contents | `httpx` only | the `vllm` package | `vllm` is a Linux/CUDA server and is not needed by a client. |
+| `[http]` extra contents | `httpx2` only | the `vllm` package | `vllm` is a Linux/CUDA server and is not needed by a client. |

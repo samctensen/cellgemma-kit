@@ -1,0 +1,3 @@
+# The golden prompts and the mini model repo are compared byte for byte; a checkout must
+# not rewrite their line endings (text=auto would normalise a CRLF golden unnoticed).
+tests/fixtures/** -text

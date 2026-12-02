@@ -4,9 +4,9 @@
 
 **Goal:** A Python library that owns CellGemma's prompt construction, decoder management, and output parsing, so a caller cannot silently produce a plausible-but-wrong gene list.
 
-**Architecture:** A pure functional core — typed values in, typed values out, no torch and no anndata — with runners behind extras and a two-function AnnData adapter at the boundary. Stage 2 (the 12 kB ExpressionDecoder MLP) is ported to NumPy so a complete prediction against a remote GPU needs only the base install plus `httpx`, and the GPU runs a stock completion server with no custom code.
+**Architecture:** A pure functional core — typed values in, typed values out, no torch and no anndata — with runners behind extras and a two-function AnnData adapter at the boundary. Stage 2 (the 12 kB ExpressionDecoder MLP) is ported to NumPy so a complete prediction against a remote GPU needs only the base install plus `httpx2`, and the GPU runs a stock completion server with no custom code.
 
-**Tech Stack:** Python ≥ 3.11, NumPy, `huggingface_hub`, `safetensors`, sqlite (stdlib). Optional: `httpx`, `torch`/`transformers`/`accelerate`, `anndata`. Tests: `pytest`, `hypothesis`.
+**Tech Stack:** Python ≥ 3.11, NumPy, `huggingface_hub`, `safetensors`, sqlite (stdlib). Optional: `httpx2`, `torch`/`transformers`/`accelerate`, `anndata`. Tests: `pytest`, `hypothesis`.
 
 **Spec:** [`docs/superpowers/specs/2026-12-01-cellgemma-kit-design.md`](../specs/2026-12-01-cellgemma-kit-design.md), approved 2026-12-01. The brief it was written from is [`2026-12-01-cellgemma-kit-brief.md`](../specs/2026-12-01-cellgemma-kit-brief.md) alongside it. Executors read the design doc with this plan; every `§` reference below points into it.
 
@@ -15,9 +15,28 @@
 Every task's requirements implicitly include these.
 
 - Python `>= 3.11`. `src/` layout. Distribution name `cellgemma-kit`, import name `cellgemma_kit`, ships `py.typed`.
-- Base dependencies are **exactly** `numpy`, `huggingface_hub`, `safetensors`. Extras: `[http]` = `httpx`; `[torch]` = `torch`, `transformers`, `accelerate`; `[anndata]` = `anndata`; `[all]` = all three.
+- Base dependencies are **exactly** `numpy`, `huggingface_hub`, `safetensors`, `filelock`. Extras: `[http]` = `httpx2`; `[torch]` = `torch`, `transformers`, `accelerate`; `[anndata]` = `anndata`; `[all]` = all three.
+
+  > **`filelock` added during Task 6.** It was already present transitively via
+  > `huggingface_hub`, and the cache's cross-process build lock imports it directly.
+  > Declaring what you import is the same lesson the `httpx2` episode taught: a transitive
+  > dependency is someone else's choice and can change without notice. This widens the
+  > original "exactly three" constraint by one, deliberately — it adds no new install,
+  > only an honest declaration.
+
+  > **`httpx2`, not `httpx` — corrected during Task 5.** `huggingface_hub` 2.5.0 requires
+  > `httpx2` (2.17.0, by httpx's own author, at `github.com/pydantic/httpx2`), and plain
+  > `httpx` is not installed at all. The base install therefore already carries an HTTP
+  > client; declaring `[http] = ["httpx"]` would pull in a *second*, different one. An
+  > automated scan flagged `import httpx2` as a typosquat — it is not, and the scan's
+  > suggested fix had the direction backwards.
+  >
+  > **`pyproject.toml` still reads `http = ["httpx"]` and `all = [..., "httpx", ...]`.**
+  > This is inert until someone installs the extra, so it was left rather than patched
+  > mid-task. **Task 16 must fix both lines** when it builds the HTTP runner, and import
+  > `httpx2`.
 - Explicitly rejected from the base install: `pyarrow`, `pandas`, `platformdirs`, `pydantic`, `rdkit`.
-- `import cellgemma_kit` must never import `torch`, `transformers`, `httpx` or `anndata`. Task 1 adds the test that enforces this; it must keep passing.
+- `import cellgemma_kit` must never import `torch`, `transformers`, `httpx2` or `anndata`. Task 1 adds the test that enforces this; it must keep passing.
 - Heavy-dependency modules import their dependency inside the module and raise `MissingExtraError` naming the extra when it is absent.
 - `DEFAULT_REVISION` is a full 40-character commit SHA, never `main`.
 - Never call `snapshot_download` — per-file `hf_hub_download` only, so the 15.5 GB of weights cannot be pulled by accident.
@@ -155,7 +174,7 @@ def test_task_one_hot_is_seven_zeros_then_one():
 
 # tests/test_import_weight.py
 def test_importing_package_pulls_no_heavy_dependency():
-    code = "import sys, cellgemma_kit; print([m for m in ('torch','transformers','httpx','anndata') if m in sys.modules])"
+    code = "import sys, cellgemma_kit; print([m for m in ('torch','transformers','httpx2','anndata') if m in sys.modules])"
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "[]"
 ```
 
@@ -171,6 +190,8 @@ Hatchling backend, `src/` layout, `requires-python = ">=3.11"`, the exact base d
 - [ ] **Step 4: Write `errors.py`**
 
 The hierarchy exactly as design §2.3 draws it, rooted at `CellGemmaKitError`. Plus `CellGemmaKitWarning(UserWarning)`. `GenerationError` carries `retryable: bool`. `MissingExtraError(extra: str)` renders a message naming the `pip install 'cellgemma-kit[<extra>]'` command.
+
+**Added by Task 0 ruling R2:** `AssetError` gains a sibling `NoBundledControlsError`, raised when a caller asks for a bundled control cell from one of the eleven decoders that ship none.
 
 - [ ] **Step 5: Write `constants.py`**
 
@@ -253,7 +274,9 @@ git commit -m "feat: GeneIndex with stable fingerprint"
 - Test: `tests/test_perturbations.py`
 
 **Interfaces:**
-- Produces: `Modality = Literal["small_molecule", "genetic", "cytokine", "clinical"]`; frozen dataclasses `SmallMolecule(name, smiles, concentration, unit="uM")`, `GeneKnockdown(gene)`, `Cytokine(gene)`, `Clinical(treatment)`, `Combination(parts)`, `RawPerturbation(text, modality)`; the `Perturbation` union; `modalities_of(p: Perturbation) -> frozenset[Modality]`.
+- Produces: `Modality = Literal["small_molecule", "genetic", "cytokine", "clinical"]`; frozen dataclasses `SmallMolecule(name, smiles, concentration, unit="uM")`, `GeneKnockdown(gene)`, `GeneActivation(gene)`, `Cytokine(gene)`, `Clinical(treatment)`, `Combination(parts)`, `RawPerturbation(text, modality)`; the `Perturbation` union; `modalities_of(p: Perturbation) -> frozenset[Modality]`.
+
+**`GeneActivation` added by Task 0 ruling R4.** Task 0 settled design §10 row 10 from the preprint: the `norman` decoder's dataset is CRISPR *activation* and uses the label `Gene activation:`. `GeneActivation` is shaped exactly like `GeneKnockdown` — one normalised gene symbol, modality `genetic`, KG sentence resolved at render time — and differs only in the label Task 11 renders. Add a test that `modalities_of(GeneActivation("MYC")) == frozenset({"genetic"})`.
 
 Field-level validation lives in `__post_init__` (fail at construction). Modality-versus-decoder and KG-sentence checks belong to `build_prompt` (Task 11), because they need a context.
 
@@ -329,7 +352,13 @@ git commit -m "feat: perturbation types with construction-time validation"
 
 **Interfaces:**
 - Consumes: `Modality`, `Perturbation`, `modalities_of` from Task 3.
-- Produces: `DecoderSpec(name, modalities, keyed_by, card_alias, description)`; `DECODERS: Mapping[str, DecoderSpec]`; `get_decoder(name) -> DecoderSpec`; `decoders_for(perturbation) -> tuple[DecoderSpec, ...]`.
+- Produces: `DecoderSpec(name, modalities, keyed_by, card_alias, description, has_bundled_controls, genetic_label)`; `DECODERS: Mapping[str, DecoderSpec]`; `get_decoder(name) -> DecoderSpec`; `decoders_for(perturbation) -> tuple[DecoderSpec, ...]`.
+
+**Two fields added by Task 0 rulings**, both verified against the real repo:
+- `has_bundled_controls: bool` — **true for `k562` and `tahoe` only.** `controls_sample.json` ships 100 control cells for those two datasets and nothing for the other eleven (ruling R2).
+- `genetic_label: Literal["knockdown", "activation"] | None` — `"activation"` for `norman`, `"knockdown"` for `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc`, `None` for the seven non-genetic decoders (ruling R4).
+
+Add tests: exactly `{"k562", "tahoe"}` have `has_bundled_controls`; `norman` is the only decoder with `genetic_label == "activation"`; every decoder whose modalities include `genetic` has a non-`None` `genetic_label`, and no other decoder does.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -392,7 +421,30 @@ git commit -m "feat: decoder registry with modality gating"
 **Interfaces:**
 - Produces: `AssetSource` protocol with `repo: str`, `revision: str`, `path(filename: str) -> Path`; `HubSource(repo=DEFAULT_REPO, revision=DEFAULT_REVISION)`; `LocalDirSource(path: Path, revision: str = "local")`; `default_source() -> AssetSource`. A `mini_source` pytest fixture every later test uses.
 
-The mini repo mirrors the real layout with ~30 genes: `controls_sample.json` (two datasets — one small-molecule, one genetic — three control cells each), `kg_sentences.json` (six genes), `decoders/{mini_sm,mini_gen}/{config.json,mean_delta_global.json,model.safetensors}` with random weights in the real key layout.
+The mini repo mirrors the real layout. **Built in Task 5; its actual shape, which later tasks must use, is:**
+
+| Decoder | Modality | Controls | `mean_delta` keys | Gene panel |
+|---|---|---|---|---|
+| `k562` | genetic | 3 cells | 30, all uppercase | `MINI_GENES` (30) |
+| `tahoe` | small molecule | 3 cells | 30, all mixed-case | `MINI_GENES` (30) |
+| `sciplex` | small molecule | **none** | 24, all mixed-case | a reversed 24-gene subset |
+
+Real registry names are used rather than invented ones, because the registry rejects
+unknown decoders and `has_bundled_controls` must agree with it — and it does: `k562` and
+`tahoe` have controls in both, `sciplex` in neither.
+
+Three deliberate asymmetries, each making a later requirement testable that a uniform
+fixture would hide: `sciplex` has **no controls** (so Task 10's `NoBundledControlsError`
+has something to fire on); `tahoe` and `sciplex` have **mixed-case** `mean_delta` keys
+while `k562` does not (Task 10 must uppercase, and a naive implementation passes if every
+fixture decoder is already uppercase); and `sciplex`'s **panel differs** from the others,
+so any task assuming one global gene list breaks loudly. Use
+`MINI_DECODER_GENES[decoder]`, never `MINI_GENES`, for per-decoder work.
+
+Constants exported from `tests/mini_repo.py`: `MINI_DECODERS`, `MINI_DATASETS`,
+`MINI_GENES`, `MINI_DECODER_GENES`, `MINI_MIXED_CASE_DECODERS`,
+`MINI_DECODERS_WITHOUT_CONTROLS`. `corrupt_mini_repo(tmp_path, kind)` ships 13 kinds,
+raises `ValueError` on an unknown kind and `RuntimeError` if a kind changes nothing.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -533,7 +585,17 @@ git commit -m "feat: atomic derived-artifact cache and sqlite KG store"
 
 **Interfaces:**
 - Consumes: `cache.build_once`, `AssetSource`, `GeneIndex`.
-- Produces: `ControlStore.open(source) -> ControlStore` with `datasets() -> tuple[str, ...]`, `genes(dataset) -> GeneIndex`, `n_cells(dataset) -> int`, `cell(dataset, index) -> NDArray[np.float32]`.
+- Produces: `ControlStore.open(source) -> ControlStore` with `datasets() -> tuple[str, ...]`, `genes(dataset) -> GeneIndex`, `n_cells(dataset) -> int`, `cell(dataset, index) -> NDArray[np.float32]`, `prompt_sentence(dataset, index) -> str`.
+
+**Scope corrected by Task 0 rulings R1, R2 and R6.** The original plan assumed this store was the gene-list source for all 13 decoders. It is not:
+
+- `controls_sample.json` contains **only `k562` and `tahoe`**, 100 control cells each, so `datasets()` returns exactly those two. This store is about *control cells*, not gene lists.
+- **The gene list for every decoder comes from `decoders/<name>/mean_delta_global.json` key order** — that belongs to Task 10, not here. Verified: for both k562 and tahoe the mean_delta key set *and order* match this file's `genes` array exactly.
+- `genes(dataset)` therefore survives only for the two bundled datasets, and exists so Task 10 can **cross-validate** that the mean_delta key order agrees with it. That check is the only evidence we have that ruling R1 holds, so it must not be dropped.
+- Each cell carries a third field, `prompt_sentence` — a precomputed `Source:` string. Expose it via `prompt_sentence(dataset, index)`; Task 11 asserts `ranked_gene_sentence` reproduces it for all 200 cells.
+- This file is now an **optional** asset: it is fetched only when a bundled control cell or its gene list is actually requested. A caller supplying their own `CellProfile` never downloads 65 MB.
+
+Adjust the tests accordingly: `datasets()` is `("k562", "tahoe")` against the real file, the mini-repo fixture keeps two datasets so the offline tests are unchanged in shape, and add a test that `prompt_sentence` round-trips as a non-empty space-separated symbol string.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -541,23 +603,23 @@ git commit -m "feat: atomic derived-artifact cache and sqlite KG store"
 def test_datasets_and_gene_index(mini_source):
     cs = ControlStore.open(mini_source)
     assert set(cs.datasets()) == set(MINI_DATASETS)
-    assert len(cs.genes("mini_gen")) == len(MINI_GENES)
+    assert len(cs.genes("k562")) == len(MINI_GENES)
 
 def test_cell_vector_is_aligned_and_float32(mini_source):
     cs = ControlStore.open(mini_source)
-    assert cs.cell("mini_gen", 0).shape == (len(cs.genes("mini_gen")),)
-    assert cs.cell("mini_gen", 0).dtype == np.float32
+    assert cs.cell("k562", 0).shape == (len(cs.genes("k562")),)
+    assert cs.cell("k562", 0).dtype == np.float32
 
 def test_out_of_range_cell_index_raises(mini_source):
     with pytest.raises(IndexError):
-        ControlStore.open(mini_source).cell("mini_gen", 999)
+        ControlStore.open(mini_source).cell("k562", 999)
 
 def test_cells_are_memory_mapped_not_loaded(mini_source):
-    assert isinstance(ControlStore.open(mini_source).cell("mini_gen", 0).base, np.memmap)
+    assert isinstance(ControlStore.open(mini_source).cell("k562", 0).base, np.memmap)
 
 @pytest.mark.parametrize("corruption", ["missing_genes_key", "ragged_expression", "duplicate_symbol", "negative_value"])
 def test_corrupt_controls_raise_asset_schema_error_naming_the_dataset(tmp_path, corruption):
-    with pytest.raises(AssetSchemaError, match="mini_gen"):
+    with pytest.raises(AssetSchemaError, match="k562"):
         ControlStore.open(corrupt_mini_repo(tmp_path, corruption))
 ```
 
@@ -724,38 +786,48 @@ git commit -m "feat: NumPy ExpressionDecoder with torch parity"
 
 **Interfaces:**
 - Consumes: `registry`, `ControlStore`, `ExpressionDecoder`, `CellProfile`, `GeneIndex`.
-- Produces: `DecoderContext(spec, repo, revision, genes, mean_delta, mean_delta_coverage, decoder, n_controls)` with `control(index=0) -> CellProfile` and `baseline(cell: CellProfile) -> NDArray[np.float32]`; `load_context(decoder: str, *, source: AssetSource | None = None) -> DecoderContext`.
+- Produces: `DecoderContext(spec, repo, revision, genes, mean_delta, decoder, n_controls)` with `control(index=0) -> CellProfile` and `baseline(cell: CellProfile) -> NDArray[np.float32]`; `load_context(decoder: str, *, source: AssetSource | None = None) -> DecoderContext`.
+
+**Reshaped by Task 0 rulings R1, R2, R3 and R5.** Three changes to what this task builds:
+
+1. **`genes` is built from `mean_delta_global.json` key order**, uppercased (R5 — seven of thirteen decoders have mixed-case keys). Not from `controls_sample.json`. One file now yields both the gene index and the mean-shift vector, which is why they cannot disagree.
+2. **`mean_delta_coverage` is deleted, along with the `MIN_MEAN_DELTA_COVERAGE` floor** (R3). If the gene list *is* the key list, a gene cannot be missing from it. Design §10 row 15 and approved deviation (c) dissolve with it; the other two deviations stand.
+3. **`control(index)` raises `NoBundledControlsError` for the eleven decoders without bundled cells** (R2), naming the decoder and pointing the caller at `CellProfile.from_mapping` and `profile_from_anndata`. `n_controls` is 100 for `k562` and `tahoe`, 0 otherwise.
+
+`load_context` must also **cross-validate where it can**: for a decoder with bundled controls, assert the mean_delta key order equals `ControlStore.genes(dataset)` and raise `AssetSchemaError` if not. This is the only runtime evidence that R1 holds for the other eleven decoders, where no independent gene list exists.
+
+Replace the three coverage tests with: `genes` matches mean_delta key order; mixed-case keys are uppercased; `control(0)` raises `NoBundledControlsError` on a no-controls decoder and returns a `bundled_control` profile on `k562`; the cross-validation raises when a corrupted fixture's two orders disagree.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 def test_load_context_assembles_genes_mean_delta_and_decoder(mini_source):
-    ctx = load_context("mini_gen", source=mini_source)
-    assert len(ctx.genes) == len(ctx.mean_delta) and ctx.spec.name == "mini_gen"
+    ctx = load_context("k562", source=mini_source)
+    assert len(ctx.genes) == len(ctx.mean_delta) and ctx.spec.name == "k562"
 
 def test_baseline_is_clipped_at_zero(mini_source):
-    ctx = load_context("mini_gen", source=mini_source)
+    ctx = load_context("k562", source=mini_source)
     assert (ctx.baseline(ctx.control(0)) >= 0).all()
 
 def test_baseline_rejects_a_profile_from_another_dataset(mini_source):
-    a, b = load_context("mini_gen", source=mini_source), load_context("mini_sm", source=mini_source)
+    a, b = load_context("k562", source=mini_source), load_context("tahoe", source=mini_source)
     with pytest.raises(ContextMismatchError):
         a.baseline(b.control(0))
 
 def test_control_returns_a_bundled_origin_profile(mini_source):
-    assert load_context("mini_gen", source=mini_source).control(0).origin == "bundled_control"
+    assert load_context("k562", source=mini_source).control(0).origin == "bundled_control"
 
 def test_missing_mean_delta_entries_are_zero_and_recorded(mini_source_sparse_delta):
-    ctx = load_context("mini_gen", source=mini_source_sparse_delta)
+    ctx = load_context("k562", source=mini_source_sparse_delta)
     assert 0.99 <= ctx.mean_delta_coverage < 1.0
 
 def test_coverage_below_floor_raises(mini_source_very_sparse_delta):
     with pytest.raises(AssetSchemaError, match="coverage"):
-        load_context("mini_gen", source=mini_source_very_sparse_delta)
+        load_context("k562", source=mini_source_very_sparse_delta)
 
 def test_decoder_absent_from_controls_raises(mini_source_missing_controls_key):
-    with pytest.raises(AssetSchemaError, match="mini_gen"):
-        load_context("mini_gen", source=mini_source_missing_controls_key)
+    with pytest.raises(AssetSchemaError, match="k562"):
+        load_context("k562", source=mini_source_missing_controls_key)
 ```
 
 - [ ] **Step 2: Run to verify they fail**
@@ -867,7 +939,12 @@ Expected: FAIL — module not found.
 
 - [ ] **Step 4: Implement `prompt.py`**
 
-Assembly is the f-string from design §2.2, exactly. `ranked_gene_sentence` sorts descending on value with ties broken by ascending gene index (deviation (a)), filters to strictly positive, then truncates to `k`; it returns the sentence and the count. `render_perturbation` dispatches on type: small molecule emits the three labelled lines; knockdown emits `Gene knockdown: ` plus the KG sentence; cytokine emits the symbol then its KG sentence; clinical emits the bare treatment name; combination joins rendered parts with `\n`. `build_prompt` checks modality against `ctx.spec.modalities` before touching the KG store, so a mismatch never pays for a 30 MB download. Afterwards it re-parses its own output and asserts the structural invariants in design §6.2, raising `ValidationError` if any fails.
+Assembly is the f-string from design §2.2, exactly. `ranked_gene_sentence` sorts descending on value with ties broken by ascending gene index (deviation (a)), filters to strictly positive, then truncates to `k`; it returns the sentence and the count. `render_perturbation` dispatches on type: small molecule emits the three labelled lines; knockdown emits `Gene knockdown: ` plus the KG sentence; **activation emits `Gene activation: ` plus the KG sentence (ruling R4)**; cytokine emits the symbol then its KG sentence; clinical emits the bare treatment name; combination joins rendered parts with `\n`.
+
+**Two additions from Task 0:**
+
+- **Label must agree with the decoder (R4).** `build_prompt` raises `DecoderModalityError` when a `GeneActivation` is paired with a decoder whose `genetic_label` is `"knockdown"`, or a `GeneKnockdown` with `norman`. Both are genetic, so the modality check alone will not catch it. Test both directions.
+- **The `prompt_sentence` golden (R6).** Bundled control cells ship a precomputed `Source:` string, and Task 0 confirmed it equals the card's `top_genes()` output. Add a `network`-marked test asserting `ranked_gene_sentence(cell_expression, ctx.genes)[0] == ctx.controls.prompt_sentence(dataset, i)` for **all 200 bundled cells** across `k562` and `tahoe`. This is a much wider net than the three captured prompt goldens and costs nothing — if tie-breaking deviation (a) ever changes a real Source string, 200 cells will find it where 3 might not. `build_prompt` checks modality against `ctx.spec.modalities` before touching the KG store, so a mismatch never pays for a 30 MB download. Afterwards it re-parses its own output and asserts the structural invariants in design §6.2, raising `ValidationError` if any fails.
 
 > Renderer separators for cytokine, clinical and combination are **assumptions** — design §10 rows 7–9, which Task 0 Step 7 tried and likely failed to settle. Each one gets a comment naming the row.
 
@@ -981,36 +1058,61 @@ git commit -m "feat: response parsing that reports rather than discards"
 
 ```python
 def test_feature_row_layout_is_is_up_rank_nup_ndown_then_task_one_hot(small_index):
-    r = parse_response("+MYC -TP53", small_index)
+    r = parse_response("+MYC -TP53", small_index, finish_reason="stop")
     f = featurize(r)
     assert f.shape == (2, 12)
     assert list(f[0]) == [1.0, 0.0, 1.0, 1.0] + list(TASK_MEAN_GLOBAL_RESIDUAL)
 
+def test_featurize_passes_the_card_rows_through_where_len_up_and_n_up_differ(small_index):
+    # Mandatory parity test. The card emits 3 rows here (MYC@0, MYC@1, EGFR@2) and the
+    # kit 2 (MYC@0, EGFR@2), and n_up is 3 in both -- len(r.up) is 2 and is NOT the
+    # count the decoder is given. Parity against the card's own loop is already pinned
+    # at the decoder_features level in tests/test_parse.py; what this pins is that
+    # featurize passes those rows through unchanged and only appends the one-hot.
+    r = parse_response("+MYC +MYC +EGFR", small_index, finish_reason="stop")
+    assert len(r.up) == 2 and r.report.decoder_n_up == 3
+    f = featurize(r)
+    assert f.shape == (2, 12) and f.dtype == np.float32
+    np.testing.assert_allclose(f[:, :4], [[1.0, 0.0, 3.0, 0.0], [1.0, 2.0, 3.0, 0.0]])
+    np.testing.assert_allclose(f[0, 4:], TASK_MEAN_GLOBAL_RESIDUAL)
+
 def test_decode_uses_the_baseline_not_the_raw_control_as_decoder_input(mini_ctx, monkeypatch):
     seen = {}
     monkeypatch.setattr(mini_ctx.decoder, "__call__", lambda f, c: seen.setdefault("ctrl", c) * 0)
-    decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     np.testing.assert_allclose(seen["ctrl"], mini_ctx.baseline(mini_ctx.control(0))[[mini_ctx.genes.position("MYC")]])
 
 def test_unlisted_genes_get_zero_residual_so_expression_equals_baseline(mini_ctx):
-    pred = decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     others = [i for i in range(len(mini_ctx.genes)) if i != mini_ctx.genes.position("MYC")]
     np.testing.assert_allclose(pred.expression[others], pred.baseline[others])
 
+def test_residual_lands_on_the_called_gene_not_on_the_rows_position(mini_ctx):
+    # The kit's matrix is shorter than the card's, so row index != call index in general.
+    r = parse_response("+MYC +MYC -TP53", mini_ctx.genes, finish_reason="stop")
+    pred = decode(r, a_prompt(mini_ctx), mini_ctx)
+    changed = {i for i in range(len(mini_ctx.genes)) if pred.expression[i] != pred.baseline[i]}
+    assert changed <= {mini_ctx.genes.position("MYC"), mini_ctx.genes.position("TP53")}
+
 def test_lfc_is_expression_minus_control(mini_ctx):
-    pred = decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     np.testing.assert_allclose(pred.lfc, pred.expression - pred.control)
 
 def test_decode_refuses_a_prompt_built_for_another_decoder(mini_ctx, mini_ctx_sm):
     with pytest.raises(ContextMismatchError):
-        decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx_sm), mini_ctx)
+        decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx_sm), mini_ctx)
+
+def test_decode_refuses_a_truncated_response_even_after_a_non_strict_parse(mini_ctx):
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="length", strict=False)
+    with pytest.raises(TruncatedOutputError):
+        decode(r, a_prompt(mini_ctx), mini_ctx)
 
 def test_to_dict_round_trips_through_json(mini_ctx):
-    pred = decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     assert json.loads(json.dumps(pred.to_dict()))["provenance"]["decoder"] == mini_ctx.spec.name
 
 def test_top_by_lfc_is_sorted_descending_by_absolute_change(mini_ctx):
-    pred = decode(parse_response("+MYC -TP53", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC -TP53", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     assert [abs(v) for _, v in pred.top(2)] == sorted((abs(v) for _, v in pred.top(2)), reverse=True)
 ```
 
@@ -1021,7 +1123,11 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `featurize`, `decode` and `prediction.py`**
 
-`featurize` emits one row per call: `[is_up, rank, n_up, n_down] + TASK_MEAN_GLOBAL_RESIDUAL`, iterating up-calls then down-calls to match the card's ordering. `decode` checks `prompt.decoder == ctx.spec.name` and `prompt.genes_fingerprint == ctx.genes.fingerprint` first, scatters the decoder's output into a zero residual vector at the called indices, and builds `Prediction` with `expression = prompt.baseline + residual` and `lfc = expression - prompt.cell.expression`. `to_dict(arrays=True)` emits lists; `arrays=False` omits the vectors and keeps the report and provenance, for queue payloads.
+`featurize` is a thin adapter over `RankedResponse.decoder_features()`, which already emits `(is_up, rank, n_up, n_down)` per kept call in the card's up-then-down order with the card's counts: build the `float32` array from it and append `TASK_MEAN_GLOBAL_RESIDUAL` to every row. It must **not** recompute the counts — `len(response.up)` is not `n_up`, and the whole point of `decoder_features()` is that no consumer picks the wrong one.
+
+`decode` checks `prompt.decoder == ctx.spec.name` and `prompt.genes_fingerprint == ctx.genes.fingerprint` first, then refuses `response.report.truncated` (a non-strict parse lets a truncated response through, and a truncated ranking decodes every value wrongly). It scatters the decoder's output into a zero residual vector **at each call's own gene index**: row `i` of the feature matrix belongs to element `i` of `(*response.up, *response.down)`, so take that call's index. Never assume the matrix is `n_up + n_down` rows long — duplicates are dropped, so it is shorter than the card's whenever the model repeats a gene. Then build `Prediction` with `expression = prompt.baseline + residual` and `lfc = expression - prompt.cell.expression`. `to_dict(arrays=True)` emits lists; `arrays=False` omits the vectors and keeps the report and provenance, for queue payloads.
+
+`decode` takes a keyword-only `provenance: Provenance | None = None` (ruling F4): `None` builds one with `runner="unspecified"` and a default `GenerationConfig`; `CellGemma` passes the real one in Task 15.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -1106,24 +1212,24 @@ git commit -m "feat: runner protocol and FakeRunner"
 ```python
 def test_predict_end_to_end_with_a_fake_runner(mini_source):
     cg = CellGemma(FakeRunner([RawGeneration("+MYC", "stop", 1, 1)]), source=mini_source)
-    assert cg.predict(GeneKnockdown("MYC"), decoder="mini_gen").provenance.decoder == "mini_gen"
+    assert cg.predict(GeneKnockdown("MYC"), decoder="k562").provenance.decoder == "k562"
 
 def test_context_is_cached_per_instance(mini_source):
     cg = CellGemma(FakeRunner([]), source=mini_source)
-    assert cg.context("mini_gen") is cg.context("mini_gen")
+    assert cg.context("k562") is cg.context("k562")
 
 def test_predict_many_validates_every_request_before_generating(mini_source):
     runner = FakeRunner(lambda p: RawGeneration("+MYC", "stop", 1, 1))
     cg = CellGemma(runner, source=mini_source)
-    good = PredictionRequest(GeneKnockdown("MYC"), "mini_gen")
-    bad = PredictionRequest(GeneKnockdown("ZZZ1"), "mini_gen")
+    good = PredictionRequest(GeneKnockdown("MYC"), "k562")
+    bad = PredictionRequest(GeneKnockdown("ZZZ1"), "k562")
     with pytest.raises(MissingKGSentenceError):
         cg.predict_many([good] * 900 + [bad])
     assert runner.calls == []
 
 def test_predict_many_preserves_input_order(mini_source):
     cg = CellGemma(FakeRunner([RawGeneration(f"+{g}", "stop", 1, 1) for g in ("MYC", "TP53")]), source=mini_source)
-    out = cg.predict_many([PredictionRequest(GeneKnockdown(g), "mini_gen", tag=g) for g in ("MYC", "TP53")])
+    out = cg.predict_many([PredictionRequest(GeneKnockdown(g), "k562", tag=g) for g in ("MYC", "TP53")])
     assert [p.prompt.perturbation.gene for p in out] == ["MYC", "TP53"]
 
 def test_predict_many_with_no_requests_returns_empty_and_never_calls_the_runner(mini_source):   # Review Focus 4
@@ -1133,12 +1239,12 @@ def test_predict_many_with_no_requests_returns_empty_and_never_calls_the_runner(
 
 def test_on_error_return_yields_failures_not_exceptions(mini_source):                            # Review Focus 4
     cg = CellGemma(FakeRunner([]), source=mini_source)
-    out = cg.predict_many([PredictionRequest(GeneKnockdown("ZZZ1"), "mini_gen")], on_error="return")
+    out = cg.predict_many([PredictionRequest(GeneKnockdown("ZZZ1"), "k562")], on_error="return")
     assert isinstance(out[0], PredictionFailure) and isinstance(out[0].error, MissingKGSentenceError)
 
 def test_provenance_records_runner_revision_and_validation_state(mini_source):
     cg = CellGemma(FakeRunner([RawGeneration("+MYC", "stop", 1, 1)]), source=mini_source)
-    prov = cg.predict(GeneKnockdown("MYC"), decoder="mini_gen").provenance
+    prov = cg.predict(GeneKnockdown("MYC"), decoder="k562").provenance
     assert prov.runner and prov.revision == mini_source.revision and prov.prompt_validated is True
 ```
 
@@ -1176,7 +1282,7 @@ git commit -m "feat: CellGemma pipeline with validate-all-before-generate"
 
 - [ ] **Step 1: Write the failing tests**
 
-Using `httpx.MockTransport`, no network.
+Using `httpx2.MockTransport`, no network.
 
 ```python
 def test_posts_to_completions_never_chat_completions(mock_server):
@@ -1226,7 +1332,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `http.py`**
 
-`httpx` is imported inside the module and absence raises `MissingExtraError("http")`. A `transport` keyword exists for tests only and is documented as such. Preflight calls `/v1/models` and the server's tokenize endpoint to prove design §5.1 guarantees 1–3; failure raises unless `preflight=False`, which sets `validated = False` so `Provenance.prompt_validated` records it. One request per prompt under an `asyncio.Semaphore`; retries only on connection errors and 5xx.
+`httpx2` is imported inside the module and absence raises `MissingExtraError("http")`. A `transport` keyword exists for tests only and is documented as such. Preflight calls `/v1/models` and the server's tokenize endpoint to prove design §5.1 guarantees 1–3; failure raises unless `preflight=False`, which sets `validated = False` so `Provenance.prompt_validated` records it. One request per prompt under an `asyncio.Semaphore`; retries only on connection errors and 5xx.
 
 - [ ] **Step 4: Run tests to verify they pass**
 

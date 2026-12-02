@@ -1,0 +1,79 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cellgemma-kit"
+version = "0.1.0"
+description = "Unofficial toolkit for building correct CellGemma prompts and parsing its output. Not affiliated with Google."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+readme = "README.md"
+dependencies = [
+    "numpy",
+    "huggingface_hub",
+    "safetensors",
+    "filelock",  # also transitive via huggingface_hub; the cache lock is ours to depend on
+]
+
+[project.optional-dependencies]
+http = ["httpx2"]
+torch = ["torch", "transformers", "accelerate"]
+anndata = ["anndata"]
+all = ["httpx2", "torch", "transformers", "accelerate", "anndata"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "hypothesis",
+    "ruff",
+    "pyright",
+    # The hub-error tests construct httpx2.Response objects; declared here so we do not
+    # depend on huggingface_hub's choice of HTTP client staying put.
+    "httpx2",
+    # The AnnData adapter is tested against the real library, never a stub.
+    "anndata",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cellgemma_kit"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.format]
+# Markdown is not ours to reformat. Running `ruff format` repo-wide twice churned the
+# spec and plan by reflowing the Python blocks inside them, and once rewrote
+# scripts/capture_fixtures.py, whose code is asserted byte-identical to upstream.
+exclude = ["docs/**", "scripts/capture_fixtures.py"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D",       # docstring style is not enforced
+    "COM812",  # conflicts with the formatter
+    "ISC001",  # conflicts with the formatter
+    "CPY001",  # no per-file copyright headers
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "S603"]
+"scripts/**" = ["ALL"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config -m 'not network'"
+filterwarnings = ["error"]
+markers = [
+    "network: test needs network access to the Hugging Face Hub",
+    "gpu: test needs a GPU and the [torch] extra",
+]
