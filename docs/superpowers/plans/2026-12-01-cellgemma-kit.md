@@ -1104,7 +1104,7 @@ def test_decode_refuses_a_prompt_built_for_another_decoder(mini_ctx, mini_ctx_sm
 
 def test_decode_refuses_a_truncated_response_even_after_a_non_strict_parse(mini_ctx):
     r = parse_response("+MYC", mini_ctx.genes, finish_reason="length", strict=False)
-    with pytest.raises(TruncatedGenerationError):
+    with pytest.raises(TruncatedOutputError):
         decode(r, a_prompt(mini_ctx), mini_ctx)
 
 def test_to_dict_round_trips_through_json(mini_ctx):
