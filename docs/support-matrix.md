@@ -1,0 +1,97 @@
+# Support matrix
+
+What this library has and has not been shown to do. "Established" means a test in this repository
+establishes it and says how. "Open" means no test can, and names what would settle it. The next GPU
+run (the plan's Task 19) is the one that closes the open items marked **GPU**; nothing in this
+file has been filled in by that run yet.
+
+Pinned model revision: `google/cellgemma-e4b` at `6212145e0131d3744171739ea5232afc6aaa7c76`.
+Tests ran on arm64 only.
+
+## Established
+
+| Claim | How | Needs |
+|---|---|---|
+| Prompts match Google's model-card code byte for byte | 3 captured prompts, produced by running the card's code (`k562` MYC knockdown; `tahoe` Panobinostat on two cells) | network tier |
+| The `Source:` sentence matches the one shipped in the model repo | all 100 `k562` and 100 `tahoe` bundled cells | network tier |
+| NumPy decoder matches the card's PyTorch decoder | 1e-5 absolute, real `k562` weights, three fixed synthetic inputs (0, 10 and 200 ranked genes); no real model output was decoded | offline |
+| Output parsing, decoding, validation, error paths | offline suite on a synthetic mini repo | offline |
+| AnnData adapter | the real `anndata` (0.13.4), dense and sparse input, `.h5ad` round trip | offline |
+| `import cellgemma_kit` pulls in no torch, transformers, httpx2 or anndata | subprocess check | offline |
+
+## Not established, by runner
+
+### Served path (`OpenAICompatRunner`): never run against a real server
+
+Its tests use a mock transport. Open, all **GPU**:
+
+- A real vLLM, SGLang or llama.cpp build exposes `/tokenize`, returns the token list the
+  start-up check expects, and adds nothing to the prompt on `/v1/completions` (no extra BOS, no
+  template). This is the item that could force a redesign.
+- The start-up check's four guarantees hold on the real checkpoint (one BOS at position 0,
+  `<turn|>` a single token, the canary `+TP53 -MYC` exactly four tokens, matching prompt length).
+- A server's own sampling defaults do not override the explicit `top_k` and `top_p` the runner
+  sends, and the knobs are honoured when sent.
+
+### Local path (`TransformersRunner`): never run against real weights
+
+Its tests use a stand-in for `torch` and `transformers` that the runner's author wrote, so every
+behaviour below is a belief encoded in that stand-in, not an observation. Open, all **GPU**:
+
+1. `from_pretrained` accepts `dtype=`, `revision=` and `device_map=` on both Auto classes (older
+   `transformers` releases spelled the first `torch_dtype=`).
+2. The real tokenizer call returns what the runner reads from it (`BatchEncoding`, `.to(device)`,
+   `["input_ids"]`, and a plain `str` giving a list of ids).
+3. `model.generate` accepts exactly the keyword arguments passed; a list `eos_token_id` stops on
+   either id; finished rows are padded with the pad id.
+4. Whether real `transformers` and vLLM honour the explicit `top_k=64`, `top_p=0.95`. The values
+   themselves are the checkpoint's published ones and are sent on both paths; that the two paths
+   then sample alike is unestablished.
+5. How `convert_tokens_to_ids` behaves for an unknown token, per tokenizer class.
+6. Setting `tokenizer.padding_side = "left"` after loading is honoured.
+7. `set_seed`'s signature and its process-wide effect; `torch.inference_mode` as a context
+   manager; real tensor `.tolist()` and `.shape` behaviour.
+8. bfloat16, memory and Apple-silicon (MPS) behaviour: no special-casing exists.
+9. With `device_map="auto"` and `accelerate` missing, real `transformers` raises an `ImportError`
+   the kit turns into `MissingExtraError`. The conversion is tested; what real `transformers`
+   raises is a belief.
+10. The pinned checkpoint's tokenizer really yields four canary tokens and a single BOS. The
+    measurements exist at the pinned revision; that they still hold when the runner loads is
+    what its start-up check will show on the first real run.
+11. Splatting a real `BatchEncoding` into `generate` yields only keyword arguments `generate`
+    accepts. A tokenizer that also emitted `token_type_ids` would break it.
+
+Disproved since the first list: the worry that gene tokens are flagged special in the tokenizer and
+would be deleted by `skip_special_tokens` (0 of 20,096 extended tokens are special).
+
+## Not established, whichever runner
+
+- **Normalisation scale.** `k562` and `tahoe` were each normalised to a fixed, dataset-specific
+  library size (measured from their bundled controls). For the other eleven decoders it is not
+  discoverable from any published asset, and those are the decoders that need a user-supplied
+  baseline. `profile_from_anndata(counts=True)` refuses them without `target_sum=`. The measured
+  size comes from the first bundled control, on the evidence that all 100 cells of each dataset
+  share one size.
+- **Only `uM` concentrations** have been shown in the training prompts; other units are refused.
+- **Sampled output is not reproducible across runners.** Greedy decoding
+  (`GenerationConfig(do_sample=False)`) is the only setting where two runs should agree, and
+  even that has not been compared across paths.
+- **Other architectures.** Golden files were captured on arm64. An x86 run of the full suite has
+  not happened.
+- **Scientific accuracy.** Nothing here measures how close predictions are to real experiments.
+  The model card reports margins over the mean-shift baseline that vary from large to inside the
+  error bars depending on the benchmark; that is why `Prediction.baseline` is always exposed.
+
+## What the next GPU run fills in
+
+| Field | Value |
+|---|---|
+| Date | |
+| Hardware / driver | |
+| `transformers` / `torch` versions | |
+| Server and version (vLLM / SGLang / llama.cpp) | |
+| Local runner start-up check passes | |
+| Served runner start-up check passes | |
+| Greedy output, local vs served: identical? | |
+| Items closed (numbers from the lists above) | |
+| Items disproved | |

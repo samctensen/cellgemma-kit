@@ -1,13 +1,14 @@
 import subprocess
 import sys
 
-# Which names bite depends on the environment. In the dev venv torch, transformers and anndata
-# are NOT installed, so only httpx2 and huggingface_hub are live assertions there (httpx is the
-# old name of the http extra's package and is absent too). For the names that are not installed,
-# an eager import would still fail this test, but as a subprocess.CalledProcessError under
-# check=True (the ModuleNotFoundError is in the subprocess stderr), not as a non-empty list.
-# (An earlier version listed httpx and read as if it could fail; it could not, because nothing
-# here installs it.) Keep the full list for CI and users with the extras installed.
+# Which names bite depends on the environment. In the dev venv anndata, httpx2 and
+# huggingface_hub are installed, so those three are live assertions; torch, transformers and
+# httpx (the old name of the http extra's package) are not, so for them an eager import would
+# still fail this test, but as a subprocess.CalledProcessError under check=True (the
+# ModuleNotFoundError is in the subprocess stderr), not as a non-empty list. (An earlier
+# version listed names that nothing here installs and read as if it could fail; anndata was
+# one of them until it joined the dev group.) Keep the full list for CI and users with the
+# extras installed.
 _HEAVY = ("torch", "transformers", "httpx", "httpx2", "anndata", "huggingface_hub")
 
 

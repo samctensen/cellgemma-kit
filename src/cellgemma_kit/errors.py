@@ -348,6 +348,19 @@ class ProfileSparseError(ProfileError):
         )
 
 
+class ProfileTargetUnknownError(ProfileError):
+    """Library-size normalisation was requested but the decoder's target size is not knowable."""
+
+    def __init__(self, decoder: str) -> None:
+        self.decoder = decoder
+        super().__init__(
+            f"Decoder {decoder!r} ships no bundled control cells, so the library size its "
+            f"dataset was normalised to cannot be measured, and guessing one would give "
+            f"confident wrong predictions. Pass target_sum= if you know it, or normalise and "
+            f"log1p the data yourself and pass counts=False"
+        )
+
+
 class ControlIndexError(ValidationError):
     """A bundled control cell was asked for by an index the dataset does not have."""
 

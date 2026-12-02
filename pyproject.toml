@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Unofficial toolkit for building correct CellGemma prompts and parsing its output. Not affiliated with Google."
 requires-python = ">=3.11"
 license = "Apache-2.0"
+readme = "README.md"
 dependencies = [
     "numpy",
     "huggingface_hub",
@@ -30,6 +31,8 @@ dev = [
     # The hub-error tests construct httpx2.Response objects; declared here so we do not
     # depend on huggingface_hub's choice of HTTP client staying put.
     "httpx2",
+    # The AnnData adapter is tested against the real library, never a stub.
+    "anndata",
 ]
 
 [tool.hatch.build.targets.wheel]
