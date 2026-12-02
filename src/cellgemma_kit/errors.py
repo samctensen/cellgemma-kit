@@ -193,7 +193,55 @@ class DecoderWeightValueError(AssetSchemaError):
 
 
 class DecoderModalityError(ValidationError):
-    """The decoder does not accept the perturbation's modality."""
+    """The decoder cannot take this perturbation: wrong modality, or the wrong genetic direction.
+
+    ``suggestions`` are the decoders that can (empty when none can, as for a combination that
+    mixes modalities). ``directions`` is set only for the second case: the typed gene
+    perturbations ask for CRISPR knockdown or activation, and the decoder is trained on the
+    other, so the prompt label would name something it never saw.
+    """
+
+    def __init__(  # noqa: PLR0913
+        self,
+        decoder: str,
+        *,
+        needed: tuple[str, ...],
+        accepted: tuple[str, ...],
+        suggestions: tuple[str, ...],
+        combination: bool = False,
+        directions: tuple[str, ...] = (),
+        decoder_direction: str | None = None,
+    ) -> None:
+        self.decoder = decoder
+        self.needed = needed
+        self.accepted = accepted
+        self.suggestions = suggestions
+        self.combination = combination
+        self.directions = directions
+        self.decoder_direction = decoder_direction
+        if len(directions) > 1:
+            head = (
+                f"This perturbation asks for both CRISPR {' and '.join(directions)}; "
+                f"no decoder is trained on both"
+            )
+        elif directions:
+            head = (
+                f"Decoder {decoder!r} is a CRISPR {decoder_direction} decoder but this "
+                f"perturbation is a {directions[0]}, which labels the prompt differently from "
+                f"the data the decoder was trained on"
+            )
+        else:
+            head = (
+                f"Decoder {decoder!r} accepts {', '.join(accepted)} perturbations; this one uses "
+                f"{', '.join(needed)}"
+            )
+        if suggestions:
+            tail = f". Decoders that can take it: {', '.join(suggestions)}."
+        elif combination:
+            tail = "; no decoder accepts this combination."
+        else:
+            tail = "; no decoder accepts it."
+        super().__init__(head + tail)
 
 
 class MissingKGSentenceError(ValidationError):
@@ -297,6 +345,20 @@ class ProfileSparseError(ProfileError):
         super().__init__(
             f"Only {expressed} genes have expression above zero; at least {required} are required"
         )
+
+
+class PromptStructureError(ValidationError):
+    """A prompt failed re-parsing after assembly: the kit built something it should not have.
+
+    ``invariant`` names the structural rule and ``observed`` what the body actually had. This
+    is the last check before a prompt leaves the kit, so reaching it means a rendered field
+    (or a bug) broke the template the model was trained on.
+    """
+
+    def __init__(self, *, invariant: str, observed: object) -> None:
+        self.invariant = invariant
+        self.observed = observed
+        super().__init__(f"Assembled prompt violates {invariant}: {observed!r}")
 
 
 class ContextOverflowError(ValidationError):
