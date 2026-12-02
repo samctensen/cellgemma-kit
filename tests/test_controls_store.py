@@ -5,10 +5,15 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from cellgemma_kit.assets.cache import cache_dir
+from cellgemma_kit.assets.cache import SCHEMA, cache_dir
 from cellgemma_kit.assets.controls import ControlStore
 from cellgemma_kit.assets.local import LocalDirSource
-from cellgemma_kit.errors import AssetNotFoundError, AssetSchemaError, NoBundledControlsError
+from cellgemma_kit.errors import (
+    AssetNotFoundError,
+    AssetSchemaError,
+    NoBundledControlsError,
+    StaleCacheError,
+)
 from mini_repo import (
     CELLS_PER_DATASET,
     MINI_DATASETS,
@@ -277,3 +282,48 @@ def test_open_writes_a_manifest(mini_source: LocalDirSource) -> None:
     ControlStore.open(mini_source)
     manifest = json.loads((cache_dir(mini_source) / "manifest.json").read_text())
     assert "controls_sample.json" in manifest["sources"]
+
+
+# --- a cache that predates the layout this code expects ---------------------------------
+
+
+@pytest.mark.parametrize("missing", ["genes.txt", "cells.npy", "prompts.txt", "cell_ids.txt"])
+def test_cached_dataset_missing_a_file_raises_a_typed_stale_cache_error(
+    mini_source: LocalDirSource, missing: str
+) -> None:
+    ControlStore.open(mini_source)
+    (cache_dir(mini_source) / "controls" / "k562" / missing).unlink()
+    cs = ControlStore.open(mini_source)  # a stale directory still opens
+    with pytest.raises(StaleCacheError, match=missing) as exc:
+        cs.cell_id("k562", 0)
+    assert exc.value.path == cache_dir(mini_source) / "controls" / "k562"
+    assert exc.value.missing == (missing,)
+    assert "predates" in str(exc.value)
+    assert str(cache_dir(mini_source)) in str(exc.value)
+
+
+def test_stale_dataset_is_refused_by_every_accessor(mini_source: LocalDirSource) -> None:
+    ControlStore.open(mini_source)
+    (cache_dir(mini_source) / "controls" / "k562" / "cell_ids.txt").unlink()
+    cs = ControlStore.open(mini_source)
+    calls: tuple[Callable[[str], object], ...] = (
+        cs.genes,
+        cs.n_cells,
+        lambda d: cs.cell(d, 0),
+        lambda d: cs.prompt_sentence(d, 0),
+        lambda d: cs.cell_id(d, 0),
+    )
+    for call in calls:
+        with pytest.raises(StaleCacheError):
+            call("k562")
+
+
+def test_a_stale_dataset_does_not_taint_an_intact_one(mini_source: LocalDirSource) -> None:
+    ControlStore.open(mini_source)
+    (cache_dir(mini_source) / "controls" / "k562" / "cell_ids.txt").unlink()
+    cs = ControlStore.open(mini_source)
+    assert cs.cell_id("tahoe", 0)
+
+
+def test_the_schema_was_bumped_for_the_cell_ids_layout() -> None:
+    assert SCHEMA >= 2

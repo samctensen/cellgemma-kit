@@ -23,11 +23,12 @@ from numpy.typing import NDArray
 
 from cellgemma_kit.assets import AssetSource
 from cellgemma_kit.assets.cache import build_once, cache_dir, record_manifest
-from cellgemma_kit.errors import AssetSchemaError, NoBundledControlsError
+from cellgemma_kit.errors import AssetSchemaError, NoBundledControlsError, StaleCacheError
 from cellgemma_kit.genes import GeneIndex
 
 _SOURCE_FILE = "controls_sample.json"
 _DIR_NAME = "controls"
+_DATASET_FILES = ("genes.txt", "cells.npy", "prompts.txt", "cell_ids.txt")
 _DATASET_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # becomes a directory name
 
 
@@ -142,6 +143,7 @@ class ControlStore:
         self._datasets = tuple(sorted(p.name for p in root.iterdir() if p.is_dir()))
         self._genes: dict[str, GeneIndex] = {}
         self._matrices: dict[str, NDArray[np.float32]] = {}
+        self._verified: set[str] = set()
         self._lines: dict[tuple[str, str], tuple[str, ...]] = {}
 
     @classmethod
@@ -156,6 +158,13 @@ class ControlStore:
     def _check(self, dataset: str) -> None:
         if dataset not in self._datasets:
             raise NoBundledControlsError(dataset, available=self._datasets)
+        if dataset in self._verified:
+            return
+        directory = self._root / dataset
+        missing = tuple(f for f in _DATASET_FILES if not (directory / f).is_file())
+        if missing:  # built by an older layout whose SCHEMA was not bumped
+            raise StaleCacheError(directory, missing=missing)
+        self._verified.add(dataset)
 
     def genes(self, dataset: str) -> GeneIndex:
         """The dataset's gene order, which every cell of it is aligned to."""

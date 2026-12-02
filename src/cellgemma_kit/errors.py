@@ -1,5 +1,7 @@
 """Exception hierarchy; everything the library raises on purpose derives from CellGemmaKitError."""
 
+from pathlib import Path
+
 
 class CellGemmaKitError(Exception):
     """Root of every exception this library raises on purpose."""
@@ -34,6 +36,22 @@ class AssetRepoError(AssetError):
 
 class AssetSchemaError(AssetError):
     """JSON or safetensors content is not shaped as expected."""
+
+
+class StaleCacheError(AssetError):
+    """A derived cache directory lacks files this version of the kit expects.
+
+    It was built by an older layout whose ``SCHEMA`` was not bumped. Deleting ``path`` makes
+    the next open rebuild it.
+    """
+
+    def __init__(self, path: Path, *, missing: tuple[str, ...]) -> None:
+        self.path = path
+        self.missing = missing
+        super().__init__(
+            f"The cache at {path} is missing {', '.join(missing)}: it predates this version "
+            f"of cellgemma-kit. Delete {path} and it will be rebuilt."
+        )
 
 
 class NoBundledControlsError(AssetError):

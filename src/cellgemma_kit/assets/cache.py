@@ -13,8 +13,12 @@ from filelock import FileLock
 
 from cellgemma_kit.assets import AssetSource
 
-# Bump when the layout or content of any derived artifact changes; the next release rebuilds.
-SCHEMA = 1
+# Bump whenever the layout or content of any derived artifact changes, e.g. a file added to a
+# directory: build_once returns an existing target untouched, so without a bump every cache
+# built earlier keeps the old layout and fails later, at the accessor that needs the new file
+# (this happened when controls gained cell_ids.txt). A new SCHEMA is a new directory and
+# forces the rebuild.
+SCHEMA = 2
 
 _SAFE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNSAFE_RUN = re.compile(r"[^A-Za-z0-9._-]+")
