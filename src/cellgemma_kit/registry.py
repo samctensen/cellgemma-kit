@@ -24,7 +24,7 @@ from cellgemma_kit.perturbations import (
 GeneticLabel = Literal["knockdown", "activation"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DecoderSpec:
     """Facts about one decoder, hand-entered from the model repository."""
 

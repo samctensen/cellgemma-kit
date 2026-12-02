@@ -9,6 +9,7 @@ from cellgemma_kit.perturbations import (
     Cytokine,
     GeneActivation,
     GeneKnockdown,
+    Perturbation,
     RawPerturbation,
     SmallMolecule,
 )
@@ -20,8 +21,8 @@ THIRTEEN = {
 }  # fmt: skip
 
 
-def _names(p: object) -> set[str]:
-    return {s.name for s in decoders_for(p)}  # type: ignore[arg-type]
+def _names(p: Perturbation) -> set[str]:
+    return {s.name for s in decoders_for(p)}
 
 
 def test_registry_has_the_thirteen_decoders() -> None:
@@ -120,6 +121,17 @@ def test_decoders_for_other_modalities() -> None:
 
 def test_decoders_for_raw_perturbation_uses_its_declared_modality() -> None:
     assert _names(RawPerturbation("x", modality="clinical")) == {"tisch"}
+
+
+def test_decoders_for_raw_genetic_returns_all_six_genetic_decoders() -> None:
+    assert _names(RawPerturbation("x", modality="genetic")) == {
+        "hepg2", "jurkat", "k562", "rpe1", "vcc", "norman",
+    }  # fmt: skip
+
+
+def test_raw_genetic_leaf_contributes_no_label_so_the_filter_still_applies() -> None:
+    combo = Combination((GeneKnockdown("MYC"), RawPerturbation("x", modality="genetic")))
+    assert _names(combo) == {"hepg2", "jurkat", "k562", "rpe1", "vcc"}
 
 
 def test_decoders_for_mixed_combination_is_empty() -> None:

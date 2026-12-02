@@ -184,7 +184,20 @@ The last split is from the card's dataset descriptions [raw-card]: Parse 10M PBM
 stimulation screens; TISCH2 is "patient tumor microenvironment single-cell profiles from clinical cohorts treated with
 clinical therapies." The card groups all three under one heading, which is what made this look unresolved.
 
-`decoders_for` never auto-picks. For a genetic perturbation it returns six candidates and the caller chooses; choosing a cell line is a scientific decision the kit must not make silently.
+`decoders_for` never auto-picks; choosing a cell line is a scientific decision the kit must not make silently.
+
+**Superseded during Task 4.** This section originally said a genetic perturbation returns
+six candidates. That predates `GeneActivation`, added in Task 3 once Task 0 established
+that `norman` uses the label `Gene activation:`. Selection now filters on `genetic_label`
+as well as modality:
+
+| Perturbation | Candidates |
+|---|---|
+| `GeneKnockdown` | `hepg2`, `jurkat`, `k562`, `rpe1`, `vcc` — five, `norman` excluded |
+| `GeneActivation` | `norman` only |
+| `Combination` of a knockdown and an activation | `()` — no single decoder handles both directions |
+| `RawPerturbation(modality="genetic")` | all six, since raw text declares no direction |
+| `Combination` mixing modalities (drug + knockdown) | `()` |
 
 ```python
 # profile.py
