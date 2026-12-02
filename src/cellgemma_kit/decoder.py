@@ -293,6 +293,28 @@ def decode(
             expected=ctx.genes.fingerprint,
             actual=f"{prompt.genes_fingerprint} (from a prompt built for {prompt.decoder!r})",
         )
+    if response.genes_fingerprint != ctx.genes.fingerprint:
+        # The calls' gene indices refer to another gene list: every value would land on the
+        # wrong gene. Compared whole, not sampled, so lists that agree on the called genes fail.
+        raise ContextMismatchError(
+            ctx.spec.name, expected=ctx.genes.fingerprint, actual=response.genes_fingerprint
+        )
+    if prompt.revision != ctx.revision:
+        raise ContextMismatchError(
+            ctx.spec.name,
+            expected=ctx.genes.fingerprint,
+            actual=f"{prompt.genes_fingerprint} (from a prompt built at revision "
+            f"{prompt.revision!r}, not {ctx.revision!r})",
+        )
+    if provenance is not None and (
+        provenance.decoder != ctx.spec.name or provenance.genes_fingerprint != ctx.genes.fingerprint
+    ):
+        raise ContextMismatchError(
+            ctx.spec.name,
+            expected=ctx.genes.fingerprint,
+            actual=f"{provenance.genes_fingerprint} (from a provenance for decoder "
+            f"{provenance.decoder!r})",
+        )
     report = response.report
     if report.truncated:
         raise TruncatedOutputError(n_tokens=report.n_tokens, n_calls=report.n_calls)

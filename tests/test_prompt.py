@@ -50,16 +50,6 @@ def _isolated_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("CELLGEMMA_KIT_CACHE", str(tmp_path / "cache"))
 
 
-@pytest.fixture
-def mini_ctx(mini_source: LocalDirSource) -> DecoderContext:
-    return load_context("k562", source=mini_source)
-
-
-@pytest.fixture
-def mini_ctx_sm(mini_source: LocalDirSource) -> DecoderContext:
-    return load_context("tahoe", source=mini_source)
-
-
 def _as(name: str, base: DecoderContext) -> DecoderContext:
     """The mini k562 pieces under another registered decoder's spec (same genes, same shape)."""
     src = base.source

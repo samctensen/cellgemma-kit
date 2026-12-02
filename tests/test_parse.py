@@ -24,11 +24,6 @@ from cellgemma_kit.parse import (
 SMALL = GeneIndex.from_symbols(["MYC", "TP53", "EGFR", "BRCA1"])
 
 
-@pytest.fixture
-def small_index() -> GeneIndex:
-    return SMALL
-
-
 def _card_parse_genes(text: str, gene_to_idx: dict[str, int]) -> tuple[list[str], list[str]]:
     """The model card's parser, verbatim (scripts/capture_fixtures.py, sha-verified block).
 
@@ -343,6 +338,27 @@ def test_finish_reason_has_no_default() -> None:
         parse_response("+MYC", SMALL)  # type: ignore[call-arg]
 
 
+def test_the_response_records_the_gene_list_it_was_parsed_against(small_index: GeneIndex) -> None:
+    r = parse_response("+MYC", small_index, finish_reason="stop")
+    assert r.genes_fingerprint == small_index.fingerprint
+
+
+def test_a_ranked_response_requires_its_gene_list_fingerprint() -> None:
+    report = ParseReport(
+        n_tokens=0,
+        n_calls=0,
+        unknown=(),
+        malformed=(),
+        duplicates=(),
+        sign_conflicts=(),
+        truncated=False,
+        decoder_n_up=0,
+        decoder_n_down=0,
+    )
+    with pytest.raises(TypeError, match="genes_fingerprint"):
+        RankedResponse(raw_text="", calls=(), report=report)  # type: ignore[call-arg]
+
+
 def _response(calls: tuple[GeneCall, ...], **report: int) -> RankedResponse:
     base = {"decoder_n_up": 2, "decoder_n_down": 2, "n_calls": len(calls)}
     rep = ParseReport(
@@ -354,7 +370,9 @@ def _response(calls: tuple[GeneCall, ...], **report: int) -> RankedResponse:
         truncated=False,
         **{**base, **report},
     )
-    return RankedResponse(raw_text="", calls=calls, report=rep)
+    return RankedResponse(
+        raw_text="", calls=calls, report=rep, genes_fingerprint=SMALL.fingerprint
+    )
 
 
 def test_a_consistent_hand_built_response_is_accepted() -> None:

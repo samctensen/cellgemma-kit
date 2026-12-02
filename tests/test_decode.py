@@ -7,8 +7,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.constants import TASK_MEAN_GLOBAL_RESIDUAL
-from cellgemma_kit.context import DecoderContext
+from cellgemma_kit.context import DecoderContext, load_context
 from cellgemma_kit.decoder import ExpressionDecoder, Float32Array, decode, featurize
 from cellgemma_kit.errors import CellGemmaKitWarning, ContextMismatchError, TruncatedOutputError
 from cellgemma_kit.genes import GeneIndex
@@ -16,6 +17,7 @@ from cellgemma_kit.parse import parse_response
 from cellgemma_kit.prediction import Prediction, Provenance
 from cellgemma_kit.prompt import Prompt
 from cellgemma_kit.runners import GenerationConfig
+from mini_repo import MINI_REPO_DIR
 
 APrompt = Callable[[DecoderContext], Prompt]
 
@@ -223,8 +225,8 @@ def test_a_supplied_provenance_is_kept(mini_ctx: DecoderContext, a_prompt: AProm
         "9.9",
         "r",
         "v",
-        "k562",
-        "f",
+        mini_ctx.spec.name,
+        mini_ctx.genes.fingerprint,
         "fake",
         GenerationConfig(seed=1),
         "user",
@@ -288,3 +290,71 @@ def test_top_rejects_a_bad_argument(mini_ctx: DecoderContext, a_prompt: APrompt)
         pred.top(-1)
     with pytest.raises(ValueError, match="by must be"):
         pred.top(1, by="nope")  # pyright: ignore[reportArgumentType]
+
+
+def _other_genes_agreeing_on_myc(ctx: DecoderContext) -> GeneIndex:
+    """A different gene list that still puts MYC at MYC's position (only the last two swap)."""
+    symbols = list(ctx.genes.symbols)
+    symbols[-1], symbols[-2] = symbols[-2], symbols[-1]
+    other = GeneIndex.from_symbols(symbols)
+    assert other.fingerprint != ctx.genes.fingerprint
+    assert other.symbols.index("MYC") == ctx.genes.symbols.index("MYC")
+    return other
+
+
+def test_decode_refuses_a_response_parsed_against_another_gene_list(
+    mini_ctx: DecoderContext, a_prompt: APrompt
+) -> None:
+    # The called gene sits at the same index in both lists, so checking called symbols per call
+    # would pass; only comparing the whole list's fingerprint catches it.
+    other = _other_genes_agreeing_on_myc(mini_ctx)
+    r = parse_response("+MYC", other, finish_reason="stop")
+    assert r.calls[0].index == mini_ctx.genes.symbols.index("MYC")
+    with pytest.raises(ContextMismatchError):
+        decode(r, a_prompt(mini_ctx), mini_ctx)
+
+
+@pytest.mark.parametrize("route", ["copy", "deepcopy", "pickle", "replace"])
+def test_the_response_gene_list_guard_holds_for_a_copied_response(
+    route: str, mini_ctx: DecoderContext, a_prompt: APrompt
+) -> None:
+    r = parse_response("+MYC", _other_genes_agreeing_on_myc(mini_ctx), finish_reason="stop")
+    clone = {
+        "copy": lambda: copy.copy(r),
+        "deepcopy": lambda: copy.deepcopy(r),
+        "pickle": lambda: pickle.loads(pickle.dumps(r)),  # noqa: S301
+        "replace": lambda: replace(r),
+    }[route]()
+    with pytest.raises(ContextMismatchError):
+        decode(clone, a_prompt(mini_ctx), mini_ctx)
+
+
+def test_decode_refuses_a_prompt_built_at_another_revision(
+    mini_ctx: DecoderContext, a_prompt: APrompt
+) -> None:
+    later = load_context("k562", source=LocalDirSource(MINI_REPO_DIR, revision="later"))
+    assert later.genes.fingerprint == mini_ctx.genes.fingerprint
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
+    with pytest.raises(ContextMismatchError):
+        decode(r, a_prompt(mini_ctx), later)
+
+
+def test_decode_refuses_a_provenance_that_describes_another_decoder_or_gene_list(
+    mini_ctx: DecoderContext, a_prompt: APrompt
+) -> None:
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="stop")
+    good = Provenance(
+        "1",
+        "r",
+        "v",
+        mini_ctx.spec.name,
+        mini_ctx.genes.fingerprint,
+        "fake",
+        GenerationConfig(),
+        "user",
+        prompt_validated=True,
+    )
+    for bad in (replace(good, decoder="tahoe"), replace(good, genes_fingerprint="0" * 16)):
+        with pytest.raises(ContextMismatchError):
+            decode(r, a_prompt(mini_ctx), mini_ctx, provenance=bad)
+    assert decode(r, a_prompt(mini_ctx), mini_ctx, provenance=good).provenance is good

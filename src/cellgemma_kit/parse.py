@@ -83,6 +83,7 @@ class RankedResponse:
     raw_text: str
     calls: tuple[GeneCall, ...]
     report: ParseReport
+    genes_fingerprint: str  # of the GeneIndex the calls' indices refer to; no default on purpose
 
     def __post_init__(self) -> None:
         """Refuse accidentally inconsistent values; ``parse_response`` never builds one."""
@@ -190,7 +191,9 @@ def parse_response(
         decoder_n_down=ranked[-1],
     )
     _enforce(report, strict=strict)
-    return RankedResponse(raw_text=text, calls=tuple(calls), report=report)
+    return RankedResponse(
+        raw_text=text, calls=tuple(calls), report=report, genes_fingerprint=genes.fingerprint
+    )
 
 
 def _enforce(report: ParseReport, *, strict: bool) -> None:
