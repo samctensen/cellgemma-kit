@@ -167,14 +167,14 @@ class ExpressionDecoder:
         h = np.empty((feats.shape[0], feats.shape[1] + 1), dtype=np.float32)
         h[:, :-1] = feats
         h[:, -1] = ctrl
-        # Overflow in float32 is reported by output_transform's finite check, not by a warning.
+        # Overflow in float32 is reported by _output_transform's finite check, not by a warning.
         with np.errstate(over="ignore", invalid="ignore"):
             h = h * self._bn_scale + self._bn_shift
             *hidden, last = self._layers
             for weight, bias in hidden:
                 h = np.maximum(h @ weight.T + bias, np.float32(0.0))
             x = (h @ last[0].T + last[1])[:, 0]
-        return self.output_transform(x, ctrl)
+        return self._output_transform(x, ctrl)
 
     def _checked(self, features: Float32Array, control: Float32Array) -> Float32Array:
         shape = tuple(features.shape)
@@ -201,7 +201,7 @@ class ExpressionDecoder:
         return feats
 
     @staticmethod
-    def output_transform(x: Float32Array, control: Float32Array) -> Float32Array:
+    def _output_transform(x: Float32Array, control: Float32Array) -> Float32Array:
         """The card's ELU-like output: ``x`` where positive, else a control-scaled exponential."""
         # NaN fails every comparison below and would be skipped by the masks, coming out as a
         # plausible 1e-6; the card computes every row and returns NaN. We raise instead.
