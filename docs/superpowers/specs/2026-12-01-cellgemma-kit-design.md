@@ -494,7 +494,7 @@ CellGemmaKitError
 
 | Install | Adds | Why |
 |---|---|---|
-| base | `numpy`, `huggingface_hub`, `safetensors` | Arrays are unavoidable; `hf_hub_download` is the asset path; `safetensors.numpy.load_file` reads decoder weights without torch. sqlite and json are stdlib. |
+| base | `numpy`, `huggingface_hub`, `safetensors`, `filelock` | Arrays are unavoidable; `hf_hub_download` is the asset path; `safetensors.numpy.load_file` reads decoder weights without torch. sqlite and json are stdlib. **`filelock` added in Task 6** — already transitive via `huggingface_hub`, but the cache's cross-process build lock imports it directly, and §4.3 relies on it. Declaring what you import adds no install, only honesty about it. |
 | `[http]` | `httpx2` | Served-endpoint runner. Deliberately **not** the `vllm` package: that is a Linux/CUDA server, will not install on Sam's Mac, and the client needs nothing from it. |
 | `[torch]` | `torch`, `transformers`, `accelerate` | Local runner, matching the card's install line. No upper pins; lower bounds set to whatever the GPU smoke test passes on (the card pins nothing). |
 | `[anndata]` | `anndata` (brings pandas, scipy) | Adapter only. |

@@ -15,7 +15,14 @@
 Every task's requirements implicitly include these.
 
 - Python `>= 3.11`. `src/` layout. Distribution name `cellgemma-kit`, import name `cellgemma_kit`, ships `py.typed`.
-- Base dependencies are **exactly** `numpy`, `huggingface_hub`, `safetensors`. Extras: `[http]` = `httpx2`; `[torch]` = `torch`, `transformers`, `accelerate`; `[anndata]` = `anndata`; `[all]` = all three.
+- Base dependencies are **exactly** `numpy`, `huggingface_hub`, `safetensors`, `filelock`. Extras: `[http]` = `httpx2`; `[torch]` = `torch`, `transformers`, `accelerate`; `[anndata]` = `anndata`; `[all]` = all three.
+
+  > **`filelock` added during Task 6.** It was already present transitively via
+  > `huggingface_hub`, and the cache's cross-process build lock imports it directly.
+  > Declaring what you import is the same lesson the `httpx2` episode taught: a transitive
+  > dependency is someone else's choice and can change without notice. This widens the
+  > original "exactly three" constraint by one, deliberately — it adds no new install,
+  > only an honest declaration.
 
   > **`httpx2`, not `httpx` — corrected during Task 5.** `huggingface_hub` 2.5.0 requires
   > `httpx2` (2.17.0, by httpx's own author, at `github.com/pydantic/httpx2`), and plain
