@@ -4,7 +4,12 @@ import hashlib
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from cellgemma_kit.errors import DuplicateGeneError, EmptyGeneSymbolError, UnknownGeneError
+from cellgemma_kit.errors import (
+    DuplicateGeneError,
+    EmptyGeneSymbolError,
+    InternalWhitespaceError,
+    UnknownGeneError,
+)
 
 _FINGERPRINT_HEX_CHARS = 16
 
@@ -12,11 +17,15 @@ _FINGERPRINT_HEX_CHARS = 16
 def normalize_symbol(symbol: str) -> str:
     """Strip whitespace and uppercase; no alias, Ensembl or ortholog resolution.
 
-    Raises EmptyGeneSymbolError if nothing is left after stripping.
+    Raises EmptyGeneSymbolError if nothing is left after stripping, and
+    InternalWhitespaceError if whitespace remains inside the symbol (it would
+    split into several tokens in prompts and alias the fingerprint's separator).
     """
     folded = _fold(symbol)
     if not folded:
         raise EmptyGeneSymbolError(symbol)
+    if any(c.isspace() for c in folded):
+        raise InternalWhitespaceError(symbol)
     return folded
 
 
@@ -37,6 +46,9 @@ class GeneIndex:
     _positions: dict[str, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if isinstance(self.symbols, str):
+            message = "symbols must be an iterable of gene symbols, not a single str"
+            raise TypeError(message)
         normalized = tuple(normalize_symbol(s) for s in self.symbols)
         positions: dict[str, int] = {}
         for i, symbol in enumerate(normalized):

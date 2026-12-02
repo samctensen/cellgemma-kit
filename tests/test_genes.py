@@ -1,9 +1,13 @@
 import dataclasses
-import hashlib
 
 import pytest
 
-from cellgemma_kit.errors import EmptyGeneSymbolError, UnknownGeneError, ValidationError
+from cellgemma_kit.errors import (
+    EmptyGeneSymbolError,
+    InternalWhitespaceError,
+    UnknownGeneError,
+    ValidationError,
+)
 from cellgemma_kit.genes import GeneIndex, normalize_symbol
 
 
@@ -53,9 +57,9 @@ def test_fingerprint_is_order_sensitive_and_stable() -> None:
     assert a.fingerprint == GeneIndex.from_symbols(["a", "b"]).fingerprint
 
 
-def test_fingerprint_matches_pinned_definition() -> None:
-    expected = hashlib.sha256(b"A\nB").hexdigest()[:16]
-    assert GeneIndex.from_symbols(["A", "B"]).fingerprint == expected
+def test_fingerprint_is_pinned_to_a_literal() -> None:
+    # sha256("A\nB\nC") = 2e70d7238a20934f7a8a145e8750ee44d6e043a7a8c9b3a1a0979d640e62af8c
+    assert GeneIndex.from_symbols(["A", "B", "C"]).fingerprint == "2e70d7238a20934f"
 
 
 def test_fingerprint_does_not_confuse_boundaries() -> None:
@@ -63,6 +67,27 @@ def test_fingerprint_does_not_confuse_boundaries() -> None:
         GeneIndex.from_symbols(["AB", "C"]).fingerprint
         != GeneIndex.from_symbols(["A", "BC"]).fingerprint
     )
+
+
+@pytest.mark.parametrize("bad", ["A B", "A\nB", "A\tB", " A  B "])
+def test_internal_whitespace_is_rejected(bad: str) -> None:
+    with pytest.raises(InternalWhitespaceError):
+        normalize_symbol(bad)
+    with pytest.raises(ValidationError):
+        GeneIndex.from_symbols(["TP53", bad])
+    with pytest.raises(InternalWhitespaceError):
+        GeneIndex((bad,))
+
+
+def test_newline_symbol_cannot_alias_two_genes() -> None:
+    with pytest.raises(InternalWhitespaceError):
+        GeneIndex(("A\nB",))
+    assert GeneIndex(("A", "B")).fingerprint != GeneIndex(("A",)).fingerprint
+
+
+def test_bare_string_is_rejected() -> None:
+    with pytest.raises(TypeError):
+        GeneIndex("TP53")  # type: ignore[arg-type]
 
 
 def test_index_is_frozen() -> None:
