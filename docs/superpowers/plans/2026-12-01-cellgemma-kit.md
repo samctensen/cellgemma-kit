@@ -4,9 +4,9 @@
 
 **Goal:** A Python library that owns CellGemma's prompt construction, decoder management, and output parsing, so a caller cannot silently produce a plausible-but-wrong gene list.
 
-**Architecture:** A pure functional core — typed values in, typed values out, no torch and no anndata — with runners behind extras and a two-function AnnData adapter at the boundary. Stage 2 (the 12 kB ExpressionDecoder MLP) is ported to NumPy so a complete prediction against a remote GPU needs only the base install plus `httpx`, and the GPU runs a stock completion server with no custom code.
+**Architecture:** A pure functional core — typed values in, typed values out, no torch and no anndata — with runners behind extras and a two-function AnnData adapter at the boundary. Stage 2 (the 12 kB ExpressionDecoder MLP) is ported to NumPy so a complete prediction against a remote GPU needs only the base install plus `httpx2`, and the GPU runs a stock completion server with no custom code.
 
-**Tech Stack:** Python ≥ 3.11, NumPy, `huggingface_hub`, `safetensors`, sqlite (stdlib). Optional: `httpx`, `torch`/`transformers`/`accelerate`, `anndata`. Tests: `pytest`, `hypothesis`.
+**Tech Stack:** Python ≥ 3.11, NumPy, `huggingface_hub`, `safetensors`, sqlite (stdlib). Optional: `httpx2`, `torch`/`transformers`/`accelerate`, `anndata`. Tests: `pytest`, `hypothesis`.
 
 **Spec:** [`docs/superpowers/specs/2026-12-01-cellgemma-kit-design.md`](../specs/2026-12-01-cellgemma-kit-design.md), approved 2026-12-01. The brief it was written from is [`2026-12-01-cellgemma-kit-brief.md`](../specs/2026-12-01-cellgemma-kit-brief.md) alongside it. Executors read the design doc with this plan; every `§` reference below points into it.
 
@@ -15,9 +15,21 @@
 Every task's requirements implicitly include these.
 
 - Python `>= 3.11`. `src/` layout. Distribution name `cellgemma-kit`, import name `cellgemma_kit`, ships `py.typed`.
-- Base dependencies are **exactly** `numpy`, `huggingface_hub`, `safetensors`. Extras: `[http]` = `httpx`; `[torch]` = `torch`, `transformers`, `accelerate`; `[anndata]` = `anndata`; `[all]` = all three.
+- Base dependencies are **exactly** `numpy`, `huggingface_hub`, `safetensors`. Extras: `[http]` = `httpx2`; `[torch]` = `torch`, `transformers`, `accelerate`; `[anndata]` = `anndata`; `[all]` = all three.
+
+  > **`httpx2`, not `httpx` — corrected during Task 5.** `huggingface_hub` 2.5.0 requires
+  > `httpx2` (2.17.0, by httpx's own author, at `github.com/pydantic/httpx2`), and plain
+  > `httpx` is not installed at all. The base install therefore already carries an HTTP
+  > client; declaring `[http] = ["httpx"]` would pull in a *second*, different one. An
+  > automated scan flagged `import httpx2` as a typosquat — it is not, and the scan's
+  > suggested fix had the direction backwards.
+  >
+  > **`pyproject.toml` still reads `http = ["httpx"]` and `all = [..., "httpx", ...]`.**
+  > This is inert until someone installs the extra, so it was left rather than patched
+  > mid-task. **Task 16 must fix both lines** when it builds the HTTP runner, and import
+  > `httpx2`.
 - Explicitly rejected from the base install: `pyarrow`, `pandas`, `platformdirs`, `pydantic`, `rdkit`.
-- `import cellgemma_kit` must never import `torch`, `transformers`, `httpx` or `anndata`. Task 1 adds the test that enforces this; it must keep passing.
+- `import cellgemma_kit` must never import `torch`, `transformers`, `httpx2` or `anndata`. Task 1 adds the test that enforces this; it must keep passing.
 - Heavy-dependency modules import their dependency inside the module and raise `MissingExtraError` naming the extra when it is absent.
 - `DEFAULT_REVISION` is a full 40-character commit SHA, never `main`.
 - Never call `snapshot_download` — per-file `hf_hub_download` only, so the 15.5 GB of weights cannot be pulled by accident.
@@ -155,7 +167,7 @@ def test_task_one_hot_is_seven_zeros_then_one():
 
 # tests/test_import_weight.py
 def test_importing_package_pulls_no_heavy_dependency():
-    code = "import sys, cellgemma_kit; print([m for m in ('torch','transformers','httpx','anndata') if m in sys.modules])"
+    code = "import sys, cellgemma_kit; print([m for m in ('torch','transformers','httpx2','anndata') if m in sys.modules])"
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "[]"
 ```
 
@@ -1234,7 +1246,7 @@ git commit -m "feat: CellGemma pipeline with validate-all-before-generate"
 
 - [ ] **Step 1: Write the failing tests**
 
-Using `httpx.MockTransport`, no network.
+Using `httpx2.MockTransport`, no network.
 
 ```python
 def test_posts_to_completions_never_chat_completions(mock_server):
@@ -1284,7 +1296,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `http.py`**
 
-`httpx` is imported inside the module and absence raises `MissingExtraError("http")`. A `transport` keyword exists for tests only and is documented as such. Preflight calls `/v1/models` and the server's tokenize endpoint to prove design §5.1 guarantees 1–3; failure raises unless `preflight=False`, which sets `validated = False` so `Provenance.prompt_validated` records it. One request per prompt under an `asyncio.Semaphore`; retries only on connection errors and 5xx.
+`httpx2` is imported inside the module and absence raises `MissingExtraError("http")`. A `transport` keyword exists for tests only and is documented as such. Preflight calls `/v1/models` and the server's tokenize endpoint to prove design §5.1 guarantees 1–3; failure raises unless `preflight=False`, which sets `validated = False` so `Provenance.prompt_validated` records it. One request per prompt under an `asyncio.Semaphore`; retries only on connection errors and 5xx.
 
 - [ ] **Step 4: Run tests to verify they pass**
 

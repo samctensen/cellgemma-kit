@@ -83,7 +83,7 @@ src/cellgemma_kit/
   anndata.py           profile_from_anndata, predictions_to_anndata — needs [anndata]
 ```
 
-Dependency direction is strictly downward: `pipeline` → `runners`, `prompt`, `parse`, `decoder` → `context` → `assets`, `registry`, `genes`. Nothing below `pipeline` imports a runner. `runners/transformers.py`, `runners/http.py` and `anndata.py` import their heavy dependency inside the module and raise `MissingExtraError` naming the extra if it is absent; importing `cellgemma_kit` itself never imports torch, transformers, httpx or anndata.
+Dependency direction is strictly downward: `pipeline` → `runners`, `prompt`, `parse`, `decoder` → `context` → `assets`, `registry`, `genes`. Nothing below `pipeline` imports a runner. `runners/transformers.py`, `runners/http.py` and `anndata.py` import their heavy dependency inside the module and raise `MissingExtraError` naming the extra if it is absent; importing `cellgemma_kit` itself never imports torch, transformers, httpx2 or anndata.
 
 ### 2.1 The coupling, expressed in types
 
@@ -495,11 +495,11 @@ CellGemmaKitError
 | Install | Adds | Why |
 |---|---|---|
 | base | `numpy`, `huggingface_hub`, `safetensors` | Arrays are unavoidable; `hf_hub_download` is the asset path; `safetensors.numpy.load_file` reads decoder weights without torch. sqlite and json are stdlib. |
-| `[http]` | `httpx` | Served-endpoint runner. Deliberately **not** the `vllm` package: that is a Linux/CUDA server, will not install on Sam's Mac, and the client needs nothing from it. |
+| `[http]` | `httpx2` | Served-endpoint runner. Deliberately **not** the `vllm` package: that is a Linux/CUDA server, will not install on Sam's Mac, and the client needs nothing from it. |
 | `[torch]` | `torch`, `transformers`, `accelerate` | Local runner, matching the card's install line. No upper pins; lower bounds set to whatever the GPU smoke test passes on (the card pins nothing). |
 | `[anndata]` | `anndata` (brings pandas, scipy) | Adapter only. |
 | `[all]` | all three | |
-| dev group | `pytest`, `hypothesis`, `respx` or httpx mock transport, `ruff`, `pyright`, plus `torch` CPU wheel in one optional CI job for decoder parity regeneration | |
+| dev group | `pytest`, `hypothesis`, `respx` or httpx2 mock transport, `ruff`, `pyright`, plus `torch` CPU wheel in one optional CI job for decoder parity regeneration | |
 
 Rejected for the base install: `pyarrow`/parquet (large wheel for a key→string lookup that sqlite does for free), `pandas`, `platformdirs` (one function; an env var plus `~/.cache` covers it), `pydantic` (frozen dataclasses suffice; the values are arrays).
 
@@ -821,4 +821,4 @@ could force a redesign of section 5.3.
 | Strictness | Raise by default | Warn by default | The whole point is that the default path cannot silently produce a wrong list. |
 | Decoder choice | Caller must name it | Auto-select from perturbation | Picking a cell line is a scientific decision. |
 | Served endpoint | `/v1/completions` | `/v1/chat/completions` | Chat would re-template a hand-built wrapper. |
-| `[http]` extra contents | `httpx` only | the `vllm` package | `vllm` is a Linux/CUDA server and is not needed by a client. |
+| `[http]` extra contents | `httpx2` only | the `vllm` package | `vllm` is a Linux/CUDA server and is not needed by a client. |
