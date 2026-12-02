@@ -308,10 +308,12 @@ class RankedResponse:
     raw_text: str
     calls: tuple[GeneCall, ...]            # original emission order
     report: ParseReport
+    def __post_init__(self) -> None: ...   # refuses inconsistent ranks / n_calls
+    def decoder_features(self) -> tuple[tuple[float, float, float, float], ...]: ...
     @property
-    def up(self) -> tuple[GeneCall, ...]: ...
+    def up(self) -> tuple[GeneCall, ...]: ...    # for inspection — len() is NOT n_up
     @property
-    def down(self) -> tuple[GeneCall, ...]: ...
+    def down(self) -> tuple[GeneCall, ...]: ...  # for inspection — len() is NOT n_down
 
 def parse_response(text: str, genes: GeneIndex, *, finish_reason: FinishReason,   # required — see below
                    strict: bool = True) -> RankedResponse: ...
@@ -859,6 +861,23 @@ documenting it:
   it. `RankedResponse.decoder_features()` now returns `(is_up, rank, n_up, n_down)` per
   call, so a consumer never picks a count. Task 13 appends
   `TASK_MEAN_GLOBAL_RESIDUAL` to reach the 12-wide row.
+
+  > **This is mitigation, not removal — stated plainly because the difference matters.**
+  > `up` and `down` stay public and still have a `len()`. Removal was considered and
+  > rejected: they are genuinely useful for inspecting a result ("which genes went up?"),
+  > and the alternatives are worse — turning them into methods only moves the trap to
+  > `len(r.up())`, and a collection type without `__len__` is hostile for no gain.
+  >
+  > The real guard is downstream and must not be skipped: **Task 13 carries a mandatory
+  > parity test of its full feature matrix against the card's, on `+MYC +MYC +EGFR`**,
+  > the case where `len(up)` is 2 and `n_up` is 3. That test fails if a consumer picks
+  > the wrong count; a docstring does not.
+  >
+  > **And Task 13 must scatter by `(direction, rank)`, never by row position.** Because
+  > duplicate rows are dropped, `decoder_features()` is *shorter* than the card's matrix —
+  > 3 rows against 4 for `+MYC +MYC +EGFR -TP53` — so row *i* here is not row *i* there.
+  > Task 12's parity test already encodes the correct mapping; reuse it rather than
+  > re-deriving it.
 - `RankedResponse` was freely constructible with inconsistent values — ranks past their
   counts, `n_calls` disagreeing with `len(calls)`. `__post_init__` now refuses those, so
   accidental inconsistency is impossible (forgery is not the threat model).
