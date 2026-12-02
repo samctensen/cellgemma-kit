@@ -9,20 +9,29 @@ import itertools
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Self, cast
+from typing import TYPE_CHECKING, Self, cast
 
 import numpy as np
 import numpy.typing as npt
 from safetensors.numpy import load_file as _load_file  # pyright: ignore[reportUnknownVariableType]
 
+from cellgemma_kit.constants import TASK_MEAN_GLOBAL_RESIDUAL
 from cellgemma_kit.errors import (
     AssetNotFoundError,
     AssetSchemaError,
+    ContextMismatchError,
     DecoderInputValueError,
     DecoderNumericError,
     DecoderShapeError,
     DecoderWeightValueError,
+    TruncatedOutputError,
 )
+from cellgemma_kit.parse import RankedResponse
+
+if TYPE_CHECKING:  # these import this module at runtime, so only the checker may see them here
+    from cellgemma_kit.context import DecoderContext
+    from cellgemma_kit.prediction import Prediction, Provenance
+    from cellgemma_kit.prompt import Prompt
 
 Float32Array = npt.NDArray[np.float32]
 
@@ -239,3 +248,83 @@ class ExpressionDecoder:
             stage = "output"
             raise DecoderNumericError(stage, count=bad)
         return out
+
+
+def featurize(response: RankedResponse) -> Float32Array:
+    """The decoder's feature matrix: one 12-wide row per kept call, up rows then down rows.
+
+    A thin adapter over ``response.decoder_features()``, which owns the counts: ``n_up`` and
+    ``n_down`` include repeated and sign-conflicted tokens, so ``len(response.up)`` is not them.
+    This only appends the task one-hot to each row; it must not recount anything.
+    """
+    rows = response.decoder_features()
+    out = np.empty((len(rows), 4 + len(TASK_MEAN_GLOBAL_RESIDUAL)), dtype=np.float32)
+    out[:, :4] = np.array(rows, dtype=np.float32).reshape(len(rows), 4)
+    out[:, 4:] = np.array(TASK_MEAN_GLOBAL_RESIDUAL, dtype=np.float32)
+    return out
+
+
+def decode(
+    response: RankedResponse,
+    prompt: "Prompt",
+    ctx: "DecoderContext",
+    *,
+    provenance: "Provenance | None" = None,
+) -> "Prediction":
+    """Turn a parsed response into expression values on ``prompt``'s baseline.
+
+    Refuses a prompt built for another decoder or gene list, and a truncated response (a
+    non-strict parse lets one through, and a cut-off ranking decodes every value wrongly).
+    Each decoded residual lands on the gene its own call named; genes the model did not name
+    keep their baseline value. ``provenance=None`` records ``runner="unspecified"``.
+    """
+    # Local imports: prediction and prompt import context, which imports this module.
+    from cellgemma_kit.prediction import Prediction, Provenance, kit_version  # noqa: PLC0415
+    from cellgemma_kit.runners.base import GenerationConfig  # noqa: PLC0415
+
+    if prompt.genes_fingerprint != ctx.genes.fingerprint:
+        raise ContextMismatchError(
+            ctx.spec.name, expected=ctx.genes.fingerprint, actual=prompt.genes_fingerprint
+        )
+    if prompt.decoder != ctx.spec.name:
+        # Decoders can share a gene list, so the fingerprint alone cannot tell them apart.
+        raise ContextMismatchError(
+            ctx.spec.name,
+            expected=ctx.genes.fingerprint,
+            actual=f"{prompt.genes_fingerprint} (from a prompt built for {prompt.decoder!r})",
+        )
+    report = response.report
+    if report.truncated:
+        raise TruncatedOutputError(n_tokens=report.n_tokens, n_calls=report.n_calls)
+
+    # Row i of featurize() is element i of (*up, *down): take each row's own gene index.
+    indices = np.array([c.index for c in (*response.up, *response.down)], dtype=np.intp)
+    residual = np.zeros(len(ctx.genes), dtype=np.float32)
+    residual[indices] = ctx.decoder(featurize(response), prompt.baseline[indices])
+    expression = prompt.baseline + residual
+    control = prompt.cell.expression
+    lfc = expression - control
+    expression.setflags(write=False)
+    lfc.setflags(write=False)
+    if provenance is None:
+        provenance = Provenance(
+            kit_version=kit_version(),
+            repo=ctx.repo,
+            revision=ctx.revision,
+            decoder=ctx.spec.name,
+            genes_fingerprint=ctx.genes.fingerprint,
+            runner="unspecified",
+            generation=GenerationConfig(),
+            control_origin=prompt.cell.origin,
+            prompt_validated=prompt.validated,
+        )
+    return Prediction(
+        genes=ctx.genes,
+        control=control,
+        baseline=prompt.baseline,
+        expression=expression,
+        lfc=lfc,
+        response=response,
+        prompt=prompt,
+        provenance=provenance,
+    )
