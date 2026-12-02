@@ -3,12 +3,14 @@
 import os
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from cellgemma_kit.assets.hub import HubSource
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.constants import DEFAULT_REPO, DEFAULT_REVISION
 from cellgemma_kit.registry import DECODERS, get_decoder
+
+if TYPE_CHECKING:
+    from cellgemma_kit.assets.hub import HubSource
 
 __all__ = ["AssetSource", "HubSource", "LocalDirSource", "default_source", "warm"]
 
@@ -29,8 +31,21 @@ class AssetSource(Protocol):
         ...
 
 
+def __getattr__(name: str) -> object:
+    """Load ``HubSource`` on first use: importing it pulls in ``huggingface_hub`` and its HTTP
+    client, which ``import cellgemma_kit`` must not do."""
+    if name == "HubSource":
+        from cellgemma_kit.assets.hub import HubSource  # noqa: PLC0415
+
+        return HubSource
+    message = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(message)
+
+
 def default_source() -> AssetSource:
     """The pinned Hub repo, unless ``CELLGEMMA_KIT_REPO`` or ``..._REVISION`` override it."""
+    from cellgemma_kit.assets.hub import HubSource  # noqa: PLC0415 (see __getattr__)
+
     repo = os.environ.get("CELLGEMMA_KIT_REPO") or DEFAULT_REPO
     revision = os.environ.get("CELLGEMMA_KIT_REVISION") or DEFAULT_REVISION
     return HubSource(repo=repo, revision=revision)
