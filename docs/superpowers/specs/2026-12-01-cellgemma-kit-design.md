@@ -313,7 +313,7 @@ class RankedResponse:
     @property
     def down(self) -> tuple[GeneCall, ...]: ...
 
-def parse_response(text: str, genes: GeneIndex, *, finish_reason: FinishReason = "stop",
+def parse_response(text: str, genes: GeneIndex, *, finish_reason: FinishReason,   # required — see below
                    strict: bool = True) -> RankedResponse: ...
 ```
 
@@ -842,6 +842,26 @@ Most consequential first. Each has the default this design assumes if unanswered
    > *feature* is identical and only the residual value at one gene differs, in the
    > pathological case where the model contradicts itself. `ParseReport.sign_conflicts`
    > names the gene, so it is never silent.
+
+**`finish_reason` is required, changed in Task 12.** It originally defaulted to `"stop"`.
+A default that means "not truncated" silently disables a *fatal* guard for any caller who
+forgets to forward the runner's value — and truncation is fatal here rather than merely
+lossy, because a cut-off list has wrong `n_up`/`n_down`, which are decoder features, so
+**every** decoded value is wrong and not just the missing tail. A parameter whose default
+quietly turns off a correctness check is the shape this library exists to eliminate.
+There are few call sites; making each one state what it knows costs nothing.
+
+**`RankedResponse` carries invariants and emits its own feature rows.** Two API-boundary
+hazards found in Task 12's review, both closed by removing the choice rather than
+documenting it:
+
+- `len(response.up)` is **not** the decoder's `n_up`, and nothing stopped a caller using
+  it. `RankedResponse.decoder_features()` now returns `(is_up, rank, n_up, n_down)` per
+  call, so a consumer never picks a count. Task 13 appends
+  `TASK_MEAN_GLOBAL_RESIDUAL` to reach the 12-wide row.
+- `RankedResponse` was freely constructible with inconsistent values — ranks past their
+  counts, `n_calls` disagreeing with `len(calls)`. `__post_init__` now refuses those, so
+  accidental inconsistency is impossible (forgery is not the threat model).
 
 **Correction to the counts property.** The design and brief said the `ParseReport` counts
 sum to `n_tokens` over four buckets. They do not: `sign_conflicts` is a fifth bucket and
