@@ -54,7 +54,8 @@ class CellGemma:
 
     ``strict`` is forwarded to response parsing only (see ``parse_response`` for what it
     relaxes); prompt building has no relaxed mode. The runner must satisfy the ``Runner``
-    protocol; one that also reports a ``validated`` attribute may narrow ``Provenance.prompt_validated`` to ``False``.
+    protocol; one that also reports a ``validated`` attribute may narrow
+    ``Provenance.prompt_validated`` to ``False``.
     """
 
     def __init__(
