@@ -335,8 +335,26 @@ class ExpressionDecoder:
         # features (N, input_dim), control (N,) -> delta (N,)
 
 def featurize(response: RankedResponse) -> NDArray[np.float32]: ...          # (N, 12)
-def decode(response: RankedResponse, prompt: Prompt, ctx: DecoderContext) -> "Prediction": ...
+def decode(response: RankedResponse, prompt: Prompt, ctx: DecoderContext, *,
+           runner: str = "unspecified", generation: GenerationConfig | None = None,
+           runner_validated: bool = True) -> "Prediction": ...
 ```
+
+`decode` always builds the `Provenance` itself and takes no `provenance` argument. Seven of
+its nine fields are derivable here — `kit_version`, `repo`, `revision`, `decoder` and
+`genes_fingerprint` from `ctx`, `control_origin` from `prompt.cell.origin`, and
+`prompt_validated` from `prompt.validated and runner_validated` — so only `runner` and
+`generation` come from the caller, and a caller cannot misreport a field it cannot supply.
+
+An earlier draft let `CellGemma` pass a whole `Provenance` in, with `decode` comparing two
+of its fields. That was worse than it looks: `decode` refuses a `prompt.revision` that
+disagrees with `ctx` and would have accepted a `provenance.revision` that does, so
+`to_dict()` could emit an audit record contradicting the computation that produced it.
+
+`prompt_validated` has two independent sources, which is why `runner_validated` is a
+separate parameter: the prompt's own `validated` is false when a `RawPerturbation` was
+used, and the runner's is false for an un-preflighted server. Its default `True` matches
+the `getattr(runner, "validated", True)` policy for a runner that does not report one.
 
 Stage-2 semantics [raw-card, verified against the card's torch module]:
 
