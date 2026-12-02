@@ -20,8 +20,10 @@ from cellgemma_kit.assets.kg import KGStore
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.errors import (
     CellGemmaKitWarning,
+    ControlIndexError,
     GenerationError,
     MissingKGSentenceError,
+    NoBundledControlsError,
     TruncatedOutputError,
     UnknownDecoderError,
 )
@@ -301,6 +303,106 @@ def test_an_explicit_cell_is_used_instead_of_a_bundled_control(
     prediction = cg.predict(GeneKnockdown("MYC"), decoder="k562", cell=cell, control_index=1)
     assert prediction.prompt.cell is cell
     assert prediction.provenance.control_origin == "user"
+
+
+def test_an_out_of_range_control_index_is_a_per_request_failure_before_generation(
+    mini_source: LocalDirSource,
+) -> None:
+    runner = FakeRunner([_gen("+MYC"), _gen("+TP53")])
+    cg = CellGemma(runner, source=mini_source)
+    n = cg.context("k562").n_controls
+    assert n == 3
+    requests = [
+        _req("MYC", "ok-0"),
+        PredictionRequest(GeneKnockdown("EP300"), "k562", control_index=99, tag="far"),
+        PredictionRequest(GeneKnockdown("TP53"), "k562", control_index=2, tag="last-valid"),
+        PredictionRequest(GeneKnockdown("MYC"), "k562", control_index=n, tag="just-past"),
+        PredictionRequest(GeneKnockdown("MYC"), "k562", control_index=-1, tag="negative"),
+    ]
+    out = cg.predict_many(requests, on_error="return")
+    assert [type(o) for o in out] == [
+        Prediction, PredictionFailure, Prediction, PredictionFailure, PredictionFailure,
+    ]  # fmt: skip
+    far, just_past, negative = out[1], out[3], out[4]
+    assert isinstance(far, PredictionFailure)
+    assert isinstance(far.error, ControlIndexError)
+    assert (far.error.index, far.error.n_controls, far.error.dataset) == (99, 3, "k562")
+    assert far.request is requests[1]
+    assert isinstance(just_past, PredictionFailure)
+    assert isinstance(just_past.error, ControlIndexError)
+    assert just_past.error.index == 3
+    assert isinstance(negative, PredictionFailure)
+    assert isinstance(negative.error, ControlIndexError)
+    assert negative.error.index == -1
+    assert len(runner.calls) == 2  # only the two valid requests were ever generated
+
+
+def test_an_out_of_range_control_index_raises_before_generation_by_default(
+    mini_source: LocalDirSource,
+) -> None:
+    runner = _SpyRunner([])
+    bad = PredictionRequest(GeneKnockdown("MYC"), "k562", control_index=99)
+    with pytest.raises(ControlIndexError):
+        CellGemma(runner, source=mini_source).predict_many([_req("MYC"), bad])
+    assert runner.generate_calls == 0
+
+
+def test_a_decoder_with_no_bundled_controls_is_a_per_request_failure(
+    mini_source: LocalDirSource,
+) -> None:
+    cg = CellGemma(FakeRunner([]), source=mini_source)
+    out = cg.predict_many([_req("MYC", decoder="sciplex")], on_error="return")
+    assert isinstance(out[0], PredictionFailure)
+    assert isinstance(out[0].error, NoBundledControlsError)
+
+
+def test_a_bad_control_index_is_ignored_when_the_request_brings_its_own_cell(
+    mini_source: LocalDirSource,
+) -> None:
+    cg = CellGemma(FakeRunner([_gen("+MYC")]), source=mini_source)
+    ctx = cg.context("k562")
+    with pytest.warns(CellGemmaKitWarning):
+        cell = CellProfile(ctx.genes, ctx.control(0).expression, "user", 1.0)
+    request = PredictionRequest(GeneKnockdown("MYC"), "k562", cell=cell, control_index=99)
+    assert isinstance(cg.predict_many([request])[0], Prediction)
+
+
+# --- tags -------------------------------------------------------------------------------
+
+
+def test_each_tag_lands_on_its_own_prediction_and_failure(mini_source: LocalDirSource) -> None:
+    requests = [
+        _req("MYC", "tag-a"),
+        _req("ZZZ1", "tag-b"),
+        _req("TP53", None),
+        _req("EP300", "tag-d"),
+    ]
+    runner = FakeRunner([_gen("+MYC"), _gen("+TP53"), _gen("+EP300")])
+    out = CellGemma(runner, source=mini_source).predict_many(requests, on_error="return")
+    first, failed, untagged, last = out
+    assert isinstance(first, Prediction)
+    assert first.tag == "tag-a"
+    assert isinstance(failed, PredictionFailure)
+    assert failed.request.tag == "tag-b"
+    assert isinstance(untagged, Prediction)
+    assert untagged.tag is None
+    assert isinstance(last, Prediction)
+    assert last.tag == "tag-d"
+    assert last.prompt.perturbation == GeneKnockdown("EP300")
+
+
+def test_predict_gives_the_prediction_no_tag(mini_source: LocalDirSource) -> None:
+    cg = CellGemma(FakeRunner([_gen("+MYC")]), source=mini_source)
+    assert cg.predict(GeneKnockdown("MYC"), decoder="k562").tag is None
+
+
+@pytest.mark.parametrize("arrays", [True, False])
+def test_the_tag_is_in_to_dict_in_both_modes(mini_source: LocalDirSource, *, arrays: bool) -> None:
+    cg = CellGemma(FakeRunner([_gen("+MYC")]), source=mini_source)
+    out = cg.predict_many([_req("MYC", "bookkeeping-7")])[0]
+    assert isinstance(out, Prediction)
+    payload = json.loads(json.dumps(out.to_dict(arrays=arrays)))
+    assert payload["tag"] == "bookkeeping-7"
 
 
 # --- instance-level behaviour -------------------------------------------------------------

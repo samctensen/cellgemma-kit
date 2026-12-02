@@ -273,6 +273,7 @@ def decode(  # noqa: PLR0913
     runner: str = "unspecified",
     generation: "GenerationConfig | None" = None,
     runner_validated: bool = True,
+    tag: str | None = None,
 ) -> "Prediction":
     """Turn a parsed response into expression values on ``prompt``'s baseline.
 
@@ -288,6 +289,8 @@ def decode(  # noqa: PLR0913
     bytes. Its default ``True`` is the pipeline's policy for a runner that does not report one
     (``getattr(runner, "validated", True)``). ``prompt_validated`` is recorded as the prompt's
     own ``validated`` AND ``runner_validated``: either source being unverified is enough.
+
+    ``tag`` is the caller's opaque label and is copied onto the result unchanged.
     """
     # Local imports: prediction and prompt import context, which imports this module.
     from cellgemma_kit.prediction import Prediction, Provenance, kit_version  # noqa: PLC0415
@@ -352,4 +355,5 @@ def decode(  # noqa: PLR0913
         response=response,
         prompt=prompt,
         provenance=provenance,
+        tag=tag,
     )

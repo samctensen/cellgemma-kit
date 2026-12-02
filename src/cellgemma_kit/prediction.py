@@ -48,6 +48,7 @@ class Prediction:
     response: RankedResponse
     prompt: Prompt
     provenance: Provenance
+    tag: str | None = None  # the request's opaque tag, echoed for the caller's bookkeeping
 
     def top(self, n: int = 20, *, by: Literal["lfc", "rank"] = "lfc") -> list[tuple[str, float]]:
         """The ``n`` most notable genes as ``(symbol, lfc)``.
@@ -74,6 +75,7 @@ class Prediction:
         report = asdict(self.response.report)
         out: dict[str, Any] = {
             "provenance": asdict(self.provenance),
+            "tag": self.tag,
             "report": {
                 k: list(cast("tuple[str, ...]", v)) if isinstance(v, tuple) else v
                 for k, v in report.items()

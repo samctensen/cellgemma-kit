@@ -347,6 +347,19 @@ class ProfileSparseError(ProfileError):
         )
 
 
+class ControlIndexError(ValidationError):
+    """A bundled control cell was asked for by an index the dataset does not have."""
+
+    def __init__(self, dataset: str, *, index: int, n_controls: int) -> None:
+        self.dataset = dataset
+        self.index = index
+        self.n_controls = n_controls
+        super().__init__(
+            f"control_index {index} is out of range for {dataset!r}, which bundles "
+            f"{n_controls} control cell(s) (valid: 0 to {n_controls - 1})"
+        )
+
+
 class PromptStructureError(ValidationError):
     """A prompt failed re-parsing after assembly: the kit built something it should not have.
 
