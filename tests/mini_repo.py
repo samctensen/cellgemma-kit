@@ -84,7 +84,7 @@ def _mixed_case(symbol: str, index: int) -> str:
 
 def _mean_delta(decoder: str) -> dict[str, float]:
     genes = MINI_DECODER_GENES[decoder]
-    rng = np.random.default_rng(_seed(decoder, "mean_delta"))
+    rng = np.random.RandomState(_seed(decoder, "mean_delta"))
     values = np.round(rng.normal(0.0, 0.1, len(genes)), 6)
     if decoder in MINI_MIXED_CASE_DECODERS:
         keys = [_mixed_case(g, i) for i, g in enumerate(genes)]
@@ -105,14 +105,14 @@ def _controls() -> dict[str, object]:
     out: dict[str, object] = {}
     for dataset in MINI_DATASETS:
         genes = MINI_DECODER_GENES[dataset]
-        rng = np.random.default_rng(_seed(dataset, "controls"))
+        rng = np.random.RandomState(_seed(dataset, "controls"))
         cells: list[dict[str, object]] = []
         for n in range(CELLS_PER_DATASET):
             raw = np.round(rng.gamma(2.0, 1.0, len(genes)), 4)
-            raw[rng.random(len(genes)) < 0.4] = 0.0  # sparse: zeros must not be ranked
+            raw[rng.random_sample(len(genes)) < 0.4] = 0.0  # sparse: zeros must not be ranked
             expression = [float(v) for v in raw]
             positives = [v for v in expression if v > 0]
-            if len(set(positives)) != len(positives):  # pragma: no cover - seed-dependent
+            if len(set(positives)) != len(positives):
                 message = f"tie in {dataset} cell {n}; pick another seed"
                 raise RuntimeError(message)
             cells.append(
@@ -128,11 +128,11 @@ def _controls() -> dict[str, object]:
 
 def _weights(decoder: str) -> dict[str, np.ndarray]:
     """Random weights in the real state_dict key layout (BatchNorm in, then an MLP)."""
-    rng = np.random.default_rng(_seed(decoder, "weights"))
+    rng = np.random.RandomState(_seed(decoder, "weights"))
     width = _INPUT_DIM + 1
 
     def f32(*shape: int) -> np.ndarray:
-        return rng.normal(0.0, 0.1, shape).astype(np.float32)
+        return np.round(rng.normal(0.0, 0.1, shape), 6).astype(np.float32)
 
     def bn(prefix: str, size: int) -> dict[str, np.ndarray]:
         return {
@@ -260,7 +260,7 @@ def corrupt_mini_repo(tmp_path: Path, kind: str) -> Path:
     shutil.copytree(MINI_REPO_DIR, root)
     before = tree_digest(root)
     corrupt(root)
-    if tree_digest(root) == before:  # pragma: no cover - guards future kinds
+    if tree_digest(root) == before:
         message = f"corruption kind {kind!r} left the repo unchanged"
         raise RuntimeError(message)
     return root

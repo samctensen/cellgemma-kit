@@ -4,17 +4,25 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import huggingface_hub
 import pytest
 from safetensors.numpy import load_file  # pyright: ignore[reportUnknownVariableType]
 
 import cellgemma_kit
+import mini_repo as mini_repo_module
 from cellgemma_kit.assets import AssetSource, default_source, warm
 from cellgemma_kit.assets import hub as hub_module
 from cellgemma_kit.assets.hub import HubSource
 from cellgemma_kit.assets.local import LocalDirSource
 from cellgemma_kit.constants import DEFAULT_REPO, DEFAULT_REVISION
-from cellgemma_kit.errors import AssetNotFoundError, CellGemmaKitWarning, UnknownDecoderError
+from cellgemma_kit.errors import (
+    AssetError,
+    AssetNotFoundError,
+    AssetRepoError,
+    CellGemmaKitWarning,
+    UnknownDecoderError,
+)
 from cellgemma_kit.registry import DECODERS
 from mini_repo import (
     CELLS_PER_DATASET,
@@ -420,7 +428,13 @@ def test_decoder_configs_and_weights_are_in_the_real_layout() -> None:
 
 def test_committed_tree_matches_the_generator(tmp_path: Path) -> None:
     build_mini_repo(tmp_path / "fresh")
-    assert tree_digest(tmp_path / "fresh") == tree_digest(MINI_REPO_DIR)
+    fresh, committed = tree_digest(tmp_path / "fresh"), tree_digest(MINI_REPO_DIR)
+    paths = fresh.keys() | committed.keys()
+    differing = sorted(k for k in paths if fresh.get(k) != committed.get(k))
+    assert differing == [], (
+        "committed tests/fixtures/mini_repo has drifted from tests/mini_repo.py; "
+        "run `python tests/mini_repo.py` and commit the result"
+    )
 
 
 # --- corrupt_mini_repo --------------------------------------------------------------
@@ -447,3 +461,72 @@ def test_corruption_kinds_are_distinct_repos(tmp_path: Path) -> None:
         for k in CORRUPTION_KINDS
     }
     assert len(digests) == len(CORRUPTION_KINDS)
+
+
+def test_a_corruption_kind_that_changes_nothing_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def noop(_root: Path) -> None:
+        return None
+
+    monkeypatch.setattr(mini_repo_module, "_CORRUPTIONS", {"noop": noop})
+    with pytest.raises(RuntimeError, match="noop"):
+        corrupt_mini_repo(tmp_path, "noop")
+
+
+# --- caller-caused hub errors ---------------------------------------------------------
+
+
+def _hub_error(cls: type[huggingface_hub.errors.HfHubHTTPError]) -> Exception:
+    return cls(
+        "boom", response=httpx2.Response(404, request=httpx2.Request("GET", "https://hf.co"))
+    )
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [
+        huggingface_hub.errors.RepositoryNotFoundError,
+        huggingface_hub.errors.RevisionNotFoundError,
+        huggingface_hub.errors.GatedRepoError,
+    ],
+)
+def test_hub_source_translates_caller_caused_repo_errors(
+    monkeypatch: pytest.MonkeyPatch, cls: type[huggingface_hub.errors.HfHubHTTPError]
+) -> None:
+    error = _hub_error(cls)
+
+    def boom(*_: object, **__: object) -> str:
+        raise error
+
+    monkeypatch.setattr(hub_module, "hf_hub_download", boom)
+    with pytest.raises(AssetRepoError) as info:
+        HubSource(repo="someone/else").path("kg_sentences.json")
+    message = str(info.value)
+    assert not isinstance(info.value, AssetNotFoundError)
+    assert info.value.__cause__ is error
+    needles = ("someone/else", DEFAULT_REVISION, "CELLGEMMA_KIT_REPO", "CELLGEMMA_KIT_REVISION")
+    for needle in needles:
+        assert needle in message
+
+
+def test_overriding_only_the_repo_is_reported_as_an_asset_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_: object, **__: object) -> str:
+        raise _hub_error(huggingface_hub.errors.RevisionNotFoundError)
+
+    monkeypatch.setattr(hub_module, "hf_hub_download", boom)
+    monkeypatch.setenv("CELLGEMMA_KIT_REPO", "someone/else")
+    with pytest.raises(AssetError):
+        default_source().path("kg_sentences.json")
+
+
+def test_genuine_network_failures_stay_raw(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_: object, **__: object) -> str:
+        message = "connection reset"
+        raise ConnectionError(message)
+
+    monkeypatch.setattr(hub_module, "hf_hub_download", boom)
+    with pytest.raises(ConnectionError):
+        HubSource().path("kg_sentences.json")

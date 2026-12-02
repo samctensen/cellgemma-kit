@@ -28,6 +28,10 @@ class AssetNotFoundError(AssetError):
     """File missing from repo or directory, or offline and not cached."""
 
 
+class AssetRepoError(AssetError):
+    """The configured repo or revision is unknown to the Hub, or gated (caller-caused)."""
+
+
 class AssetSchemaError(AssetError):
     """JSON or safetensors content is not shaped as expected."""
 
