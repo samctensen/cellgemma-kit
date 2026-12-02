@@ -29,6 +29,13 @@ def normalize_symbol(symbol: str) -> str:
     return folded
 
 
+def _reject_bare_str(symbols: object) -> None:
+    """Single choke point: a str iterates into characters, which would pass as a valid index."""
+    if isinstance(symbols, str):
+        message = "symbols must be an iterable of gene symbols, not a single str"
+        raise TypeError(message)
+
+
 def _fold(symbol: str) -> str:
     return symbol.strip().upper()
 
@@ -46,9 +53,7 @@ class GeneIndex:
     _positions: dict[str, int] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if isinstance(self.symbols, str):
-            message = "symbols must be an iterable of gene symbols, not a single str"
-            raise TypeError(message)
+        _reject_bare_str(self.symbols)
         normalized = tuple(normalize_symbol(s) for s in self.symbols)
         positions: dict[str, int] = {}
         for i, symbol in enumerate(normalized):
@@ -63,6 +68,7 @@ class GeneIndex:
     @classmethod
     def from_symbols(cls, symbols: Iterable[str]) -> "GeneIndex":
         """Build an index from any iterable of symbols, preserving order."""
+        _reject_bare_str(symbols)
         return cls(tuple(symbols))
 
     def __len__(self) -> int:

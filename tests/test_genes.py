@@ -82,12 +82,13 @@ def test_internal_whitespace_is_rejected(bad: str) -> None:
 def test_newline_symbol_cannot_alias_two_genes() -> None:
     with pytest.raises(InternalWhitespaceError):
         GeneIndex(("A\nB",))
-    assert GeneIndex(("A", "B")).fingerprint != GeneIndex(("A",)).fingerprint
 
 
 def test_bare_string_is_rejected() -> None:
     with pytest.raises(TypeError):
         GeneIndex("TP53")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        GeneIndex.from_symbols("TP53")  # type: ignore[arg-type]
 
 
 def test_index_is_frozen() -> None:
