@@ -414,8 +414,21 @@ class RawGeneration:
 
 class Runner(Protocol):
     name: str
+    validated: bool          # documented default True; see below
     def generate(self, wrapped_prompts: Sequence[str], config: GenerationConfig) -> list[RawGeneration]: ...
 ```
+
+`validated` says whether this runner has proved the server will see the prompt bytes
+the kit built — same tokenizer, no chat template re-application, no silent truncation.
+`FakeRunner` and `TransformersRunner` set it `True`; `OpenAICompatRunner` sets it `False`
+when constructed with `preflight=False`, because nothing then checks those guarantees. It
+flows to `Provenance.prompt_validated`, so a prediction made against an unverified server
+is marked as one.
+
+It is an *optional* protocol member: `CellGemma` reads it as
+`getattr(runner, "validated", True)`, so a third-party runner that predates this field
+still works and is assumed validated. Being structural rather than nominal, a Protocol
+cannot supply a default — hence the `getattr`, not a base class.
 
 ```python
 # pipeline.py
