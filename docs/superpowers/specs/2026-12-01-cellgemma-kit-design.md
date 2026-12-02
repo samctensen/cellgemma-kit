@@ -421,7 +421,9 @@ class Prediction:
 class GenerationConfig:
     max_new_tokens: int = 8192
     do_sample: bool = True
-    temperature: float = 0.7
+    temperature: float = 0.7      # the card's example; deliberately NOT the file's 1.0
+    top_k: int = 64               # from generation_config.json at DEFAULT_REVISION
+    top_p: float = 0.95           # likewise
     seed: int | None = None
 
 @dataclass(frozen=True, slots=True)
@@ -435,6 +437,13 @@ class RawGeneration:
 class Runner(Protocol):
     name: str
     def generate(self, wrapped_prompts: Sequence[str], config: GenerationConfig) -> list[RawGeneration]: ...
+```
+
+**Both runners send every sampling parameter explicitly.** `generation_config.json` at the pinned revision publishes `{"do_sample": true, "temperature": 1.0, "top_k": 64, "top_p": 0.95}`. `transformers` reads that file locally; a served OpenAI-compatible endpoint applies whatever *it* defaults to. If the kit sent only `temperature`, the two paths would sample differently with no error and no sign to the user — someone comparing a local run against their GPU box would get different gene lists and nothing would say why. So `top_k` and `top_p` live on `GenerationConfig` with the checkpoint's published values and are sent on both paths, and neither depends on a file being read or a server default being what we hoped. Re-measure if `DEFAULT_REVISION` moves. (`top_k` is a vLLM/SGLang/llama.cpp extension rather than OpenAI-standard, which is consistent with §5.3 targeting a vLLM-shaped contract and failing closed on mismatch.)
+
+`temperature` stays at the card's example value of 0.7 rather than the file's 1.0; that divergence is deliberate and pinned by a test.
+
+```python
 
 @runtime_checkable
 class ValidatedRunner(Runner, Protocol):
