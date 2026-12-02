@@ -251,13 +251,13 @@ class Prompt:
     baseline: NDArray[np.float32]
     n_source_genes: int                    # <= TOP_K; < TOP_K means the profile was sparse
     n_baseline_genes: int
-    validated: bool                        # False iff a RawPerturbation was used or strict=False let something through
+    validated: bool                        # False iff a RawPerturbation was used
 
 def render_perturbation(p: Perturbation, *, kg: "KGLookup") -> str: ...
 def ranked_gene_sentence(values: NDArray[np.float32], genes: GeneIndex, *, k: int = TOP_K) -> tuple[str, int]: ...
 def wrap_chat(body: str) -> str: ...
 def build_prompt(cell: CellProfile, perturbation: Perturbation, ctx: DecoderContext, *,
-                 kg: "KGLookup | None" = None, strict: bool = True) -> Prompt: ...
+                 kg: "KGLookup | None" = None) -> Prompt: ...
 ```
 
 `KGLookup` is `Protocol` with `def sentence(self, gene: str) -> str` (raises `MissingKGSentenceError`). `kg=None` uses the default `KGStore`; it is only touched if the perturbation contains a `GeneKnockdown` or `Cytokine`, so small-molecule work never downloads the 30.8 MB file.
@@ -708,6 +708,14 @@ Public, in the base install, so the screening runner's own tests can drive the f
 ## 6. Validation strategy
 
 The failure this kit exists to prevent is a well-formed call that yields a plausible, wrong gene list. So the rule is: **strict by default, every relaxation is explicit and is recorded on the result.**
+
+**`strict` applies to response parsing only, and `build_prompt` takes no such flag.** Every
+refusal in §6.1 guards against a prompt the model would answer confidently and wrongly, so
+none of them is safe to relax; a `strict=False` parameter there would be accepted and
+ignored, which is itself the failure this kit exists to prevent. A caller who wants to
+bypass a prompt-level refusal uses `RawPerturbation`, which is explicit and is recorded as
+`validated=False` on the result. `CellGemma(strict=...)` therefore reaches `parse_response`
+and nothing else.
 
 ### 6.1 Refused before generation
 
