@@ -23,11 +23,12 @@ parsing, and the AnnData adapter (against the real `anndata`).
 
 **What has and has not been run against a live model:**
 
-- The **local `transformers` runner has run once against real weights** (2026-12-02, M4 Pro 24 GB, bf16 on MPS, `device_map="mps"`, `transformers` 5.25.1 / `torch` 2.15.0): `unknown=0` across 769 gene calls and the truncation guard fired on a tight token budget. Batched generation (`batch_size > 1`), CUDA, and x86 remain unverified; its unit tests still use a hand-written stand-in for `torch`/`transformers`.
-- The **served (HTTP) runner has never run against a real server.** Its tests use a mock transport. Whether a given vLLM, SGLang or llama.cpp build tokenises and generates the way the runner's start-up check expects is unknown until someone tries it.
+- The **served (`OpenAICompatRunner`) path is verified against live `vllm 0.34.0`** on an NVIDIA L40S (2026-12-02, `Gemma4ForCausalLM`, bf16, 16k context): all 5 preflight checks passed (`100.6 ms`), `predict_many` reached `673 tok/s` at `max_concurrency=16` with exact slot alignment across mixed failures, the live truncation guard fired, and all 13 decoders generated cleanly. SGLang and llama.cpp have not been tested yet.
+- The **local (`TransformersRunner`) path is verified on both Apple Silicon (M4 Pro 24 GB, MPS) and CUDA (L40S 46 GB)**, including `batch_size=2` left-padding. On CUDA bf16, vLLM and `TransformersRunner` agree on the opening greedy prefix (30–209 chars) before diverging on bf16 kernel numerics; they are **not** bit-identical.
+- **Note on real-world truncation:** On live `cellgemma-e4b`, roughly half of sampled calls at `max_new_tokens=8192` hit the token limit (broad perturbagens like Panobinostat or repetition loops). For batch workloads, use `predict_many(..., on_error="return")` and handle `TruncatedOutputError`.
+- Offline/network pytest suites have only run on arm64 so far (no x86 CI yet).
 
-Everything specific is listed, with what would settle each item, in
-[`docs/support-matrix.md`](docs/support-matrix.md). The first GPU run against a live server is the first evidence for the served runner; if it surprises you, please report it.
+Full measurements and remaining open items are in [`docs/support-matrix.md`](docs/support-matrix.md).
 
 ## How it works
 
@@ -85,8 +86,7 @@ print(prediction.top(10))  # (gene, predicted log-fold change) pairs
 Constructing the runner runs a start-up check against the server (five checks: the served model id is
 listed, a single BOS token at the start, the turn-end token being one token, a canary that
 tokenises to four tokens, and no hidden template on the generation path) and raises `RunnerPreflightError` if any of it fails. That check
-is the protection against a server that silently changes the prompt, and it has not yet been run
-against a real server (see Status).
+is verified against live `vllm 0.34.0` (see [`docs/support-matrix.md`](docs/support-matrix.md)).
 `preflight=False` skips it and marks every prediction's provenance `prompt_validated=False`.
 
 ## Quickstart: local

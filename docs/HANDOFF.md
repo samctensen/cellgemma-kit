@@ -82,19 +82,18 @@ Everything here is checked against Google's own artifacts, not against our expec
 ## 5. What is NOT proven
 
 `docs/support-matrix.md` is the authority and separates *a test establishes this* from *measured
-by hand* from *nobody has checked*. The short version:
+on live GPU* from *nobody has checked*. The short version:
 
-- **The served runner has never run against a real server.** Its tests use `httpx2.MockTransport`.
-  Whether vLLM or SGLang can serve this architecture at all is the single largest open risk.
-- **Local-vs-served sampling parity** is unestablished. Both paths now send `top_k=64` and
-  `top_p=0.95` explicitly (the checkpoint's published values) so they *should* agree, but nobody
-  has compared them.
-- **Eleven of thirteen decoders rely on an extrapolated gene list.** The rule that the gene list
-  is `mean_delta_global.json` key order is cross-checked against an independent source for `k562`
-  and `tahoe` only. If it is wrong for one decoder, every prompt for it names the wrong genes
-  against the right numbers. This is the largest silent-misalignment risk in the project.
-- **x86 is unverified.** The goldens were captured on arm64 and nothing has checked the other
-  architecture. There is no CI in this repository at all.
+- **SGLang and llama.cpp** are untested (vLLM `0.34.0` is verified on L40S).
+- **Bit-identical greedy parity across runners does NOT hold in bf16** (measured on L40S: vLLM and
+  `TransformersRunner` match for the opening 30–209 chars then diverge on bf16 numerics; same for
+  `TransformersRunner` `batch_size=1` vs `batch_size=2`).
+- **Eleven of thirteen decoders rely on an extrapolated gene list.** Live L40S runs confirmed all 13
+  decoders generate with valid HGNC vocabularies (0 unknowns on `norman`/`parse`/`vcc`, 1 on
+  `emeraldbay`), but the exact *order* of `mean_delta_global.json` can only be cross-checked against
+  an independent file for `k562` and `tahoe`.
+- **x86 CI is not set up.** The live GPU runs executed on x86_64 Linux, but the offline/network
+  pytest suites have only run on arm64 so far. There is no `.github/` yet.
 - **No claim is made about biological accuracy.** It is explicitly a non-goal; `Prediction.baseline`
   is exposed so a caller can see how much of an answer is just the dataset average.
 
@@ -131,19 +130,17 @@ pass `device_map="mps"`.
 
 ## 7. Open work, in priority order
 
-1. **Write the stress harness** (local real-socket mock benchmark + cloud GPU harness, plan task
-   19). The `gpu` marker is registered and no test uses it yet. It should cover: the served
-   runner's preflight against real vLLM, greedy parity between the two runners on identical
-   prompts, `predict_many` at a few hundred requests for ordering and slot alignment, concurrency
-   bounds actually being *reached*, and all 13 decoders predicting. Write it before renting
-   hardware so the rented time is spent running, not authoring.
-2. **Run it on a cloud GPU.** The model is 15.46 GB bf16, so a 24 GB card suffices for smoke tests,
-   while a 48 GB L40S / A100 gives KV-cache headroom for real concurrency stress testing. Fills in
-   the empty table at the end of `docs/support-matrix.md`.
-3. **x86 CI.** The offline and network tiers both run on a standard GitHub runner, which closes
-   the arm64-only gap for free. No GPU involved. There is no `.github/` yet.
-4. **Publish decisions**: the package is not on PyPI and the LICENSE's copyright appendix is an
+1. **x86 CI.** Add a `.github/workflows/` job running offline + network pytest tiers, `ruff`, and
+   `pyright` on x86_64 Linux (closes the arm64-only pytest gap for free; no GPU needed).
+2. **Optional heavy concurrency stress run** (`scripts/gpu_stress_modal.py --requests 64 --concurrencies 16,32 --skip-parity`)
+   or SGLang check if you want a second serving backend besides vLLM `0.34.0`.
+3. **Publish decisions**: the package is not on PyPI and the LICENSE's copyright appendix is an
    unfilled placeholder.
+
+*(Completed on 2026-12-02: disk/meta offload warning in `TransformersRunner`, exception/prompt slop
+cleanup, local real-socket stress harness `scripts/local_stress.py`, and Modal L40S GPU stress,
+all-13-decoder sanity, greedy parity, and `batch_size=2` left-padding verification via
+`scripts/gpu_stress.py` + `scripts/gpu_stress_modal.py` — full numbers in `docs/support-matrix.md`.)*
 
 ## 8. How to work on it
 

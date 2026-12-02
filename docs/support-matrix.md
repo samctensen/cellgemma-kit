@@ -1,12 +1,12 @@
 # Support matrix
 
 What this library has and has not been shown to do. "Established" means a test in this repository
-establishes it and says how. "Open" means no test can, and names what would settle it. The next GPU
-run (the plan's Task 19) is the one that closes the open items marked **GPU**; nothing in this
-file has been filled in by that run yet.
+establishes it and says how. "Measured on live GPU" records observations from the 2026-12-02 L40S
+and M4 Pro runs (`scripts/gpu_stress.py` / `scripts/gpu_stress_modal.py`). "Open" means nothing has
+checked it yet.
 
 Pinned model revision: `google/cellgemma-e4b` at `6212145e0131d3744171739ea5232afc6aaa7c76`.
-Tests ran on arm64 only.
+Offline/network pytest tiers ran on arm64; the GPU stress and parity runs ran on x86_64 Linux (NVIDIA L40S).
 
 ## Established
 
@@ -20,60 +20,66 @@ Tests ran on arm64 only.
 | `import cellgemma_kit` pulls in no torch, transformers, httpx2 or anndata | subprocess check | offline |
 | The real tokenizer satisfies the local runner's start-up check | `tests/test_transformers_tokenizer_network.py` runs the production `_prove_tokenizer` against the pinned tokenizer | network tier **and** the `[torch]` extra; it skips visibly where `transformers` is absent |
 
-## Not established, by runner
+## Runner verification status
 
-### Served path (`OpenAICompatRunner`): never run against a real server
+### Served path (`OpenAICompatRunner`): verified against live vLLM 0.34.0 on NVIDIA L40S (2026-12-02)
 
-Its tests use a mock transport. Open, all **GPU**:
+Unit tests use `httpx2.MockTransport`; live serving was verified on Modal (`NVIDIA L40S 46 GiB`,
+driver `620.70.06`, `vllm 0.34.0`, `TRITON_ATTN`, `VLLM_USE_FLASHINFER_SAMPLER=0` on CUDA 12.4):
 
-- A real vLLM, SGLang or llama.cpp build exposes `/tokenize`, returns the token list the
-  start-up check expects, and adds nothing to the prompt on `/v1/completions` (no extra BOS, no
-  template). This is the item that could force a redesign.
-- The start-up check's five checks pass on the real checkpoint (the served model id is listed; one
-  BOS at position 0; `<turn|>` a single token; the canary `+TP53 -MYC` exactly four tokens; matching
-  prompt length on the generation path).
-- A server's own sampling defaults do not override the explicit `top_k` and `top_p` the runner
-  sends, and the knobs are honoured when sent.
+- **vLLM serves `google/cellgemma-e4b` (`Gemma4ForCausalLM`, bf16, `max_model_len=16384`):**
+  **closed**. Loads `14.63 GiB` weights with `22.77 GiB` KV cache (`866,382` tokens, **52.88×** max
+  concurrency at 16k context). SGLang and llama.cpp remain **open**.
+- **All five start-up preflight checks pass on the live server:** **closed** (`100.6 ms`: `/v1/models`
+  lists the model, `/tokenize` with `add_special_tokens: false` yields single `<bos>` at 0, single
+  `<turn|>`, 4-token canary `+TP53 -MYC`, and `/v1/completions` prompt token count matches `/tokenize`
+  with no hidden chat template).
+- **Concurrency & slot alignment under continuous batching:** **closed** (`scripts/gpu_stress.py`
+  Gate 4: `conc=8` peaked at `452.8 tok/s`, `conc=16` peaked at `673.4 tok/s`, `aligned=True`,
+  `err=0` with scattered validation errors at slots 0, mid, and end; local real-socket stress harness
+  `scripts/local_stress.py` verified concurrency saturation up to 32 + HTTP 503 retries).
+- **Server sampling overrides:** vLLM logged that `generation_config.json` overrides server defaults
+  to `{'temperature': 1.0, 'top_k': 64, 'top_p': 0.95}`, confirming why the runner sends explicit
+  sampling knobs (`temperature`, `top_k`, `top_p`) on every sampled call and `temperature=0` when
+  greedy.
+- **Live truncation frequency:** Roughly half of sampled calls at `max_new_tokens=8192` truncated
+  (Gate 4: `9/16` at `conc=8`, `8/13` at `conc=16`), often on broad perturbagens (e.g. Panobinostat)
+  or model repetition loops (300–1,600 duplicates). Production batch callers should use
+  `on_error="return"` and handle `TruncatedOutputError`.
 
-### Local path (`TransformersRunner`): one real run on MPS; CUDA / batching / parity still open
+### Local path (`TransformersRunner`): verified on MPS (M4 Pro) and CUDA (NVIDIA L40S)
 
-Its offline tests use a stand-in for `torch` and `transformers` that the runner's author wrote.
+Its offline tests use a stand-in for `torch` and `transformers`. Live runs on 2026-12-02 verified
+both Apple Silicon (`M4 Pro 24 GB`, bf16, `device_map="mps"`, `transformers 5.25.1` / `torch 2.15.0`)
+and CUDA (`NVIDIA L40S 46 GiB`, bf16, `device_map="cuda"`, `transformers 5.22.2` / `torch 2.14.0`):
 
-On 2026-12-02 the tokenizer half was verified against `transformers` 5.25.1 / `torch` 2.15.0 on
-arm64 (`tests/test_transformers_tokenizer_network.py`), and the full local runner executed against
-real `google/cellgemma-e4b` weights on an M4 Pro (24 GB, bf16, `device_map="mps"`): loaded in 8s,
-generated 777 tokens in 133s, `unknown=0` across 769 gene calls, `MYC lfc = -0.4361`, and the
-truncation guard fired on a smaller token budget. That run also surfaced that `device_map="auto"`
-on a 24 GB Mac silently offloads weights to `meta`/disk and stalls; `TransformersRunner` now emits
-a `CellGemmaKitWarning` when disk/meta offload is detected.
-
-1. `from_pretrained` accepts `dtype=`, `revision=` and `device_map=` on both Auto classes (older
-   `transformers` releases spelled the first `torch_dtype=`). **closed**.
-2. The real tokenizer call returns what the runner reads from it (`BatchEncoding`, `.to(device)`,
-   `["input_ids"]`, and a plain `str` giving a list of ids). **closed** (verified on MPS; CUDA
-   unverified).
-3. `model.generate` accepts the keyword arguments passed; a list `eos_token_id` stops on either id;
-   finished rows are padded with the pad id. **closed for `batch_size=1` on MPS**; `batch_size > 1`
-   padding behaviour on real weights is still **open — GPU**.
-4. Whether real `transformers` and vLLM honour the explicit `top_k=64`, `top_p=0.95` and agree on
-   greedy decoding. **open — GPU**.
-5. How `convert_tokens_to_ids` behaves for an unknown token, per tokenizer class. **closed**.
-   Verified: an unknown token returns the unk id (3), which the runner handles.
-6. Setting `tokenizer.padding_side = "left"` after loading is honoured. **closed**.
-7. `set_seed`'s signature and its process-wide effect; `torch.inference_mode` as a context
-   manager; real tensor `.tolist()` and `.shape` behaviour. **`inference_mode`/tensor checks
-   closed on MPS**; `set_seed` repeatability is **open**.
-8. bfloat16, memory and Apple-silicon (MPS) behaviour: **closed for M4 Pro 24 GB with
-   `device_map="mps"`** (15.46 GB bf16 loads in 8s; `device_map="auto"` silently offloads and
-   stalls, now warned on). CUDA memory/throughput is **open — GPU**.
-9. With `device_map="auto"` and `accelerate` missing, real `transformers` raises an `ImportError`
-   the kit turns into `MissingExtraError`. **open — needs an environment without `accelerate`**, not
-   weights.
-10. The pinned checkpoint's tokenizer really yields four canary tokens and a single BOS. **closed**.
-    Verified at load time: the canary is exactly 4 tokens (`['+', 'TP53', '▁-', 'MYC']`), BOS is
-    single and first, `<turn|>` is one token; eos=1, turn=106, pad=0.
-11. Splatting a real `BatchEncoding` into `generate` yields only keyword arguments `generate`
-    accepts. **closed**. Verified: a real batch carries `input_ids` and `attention_mask` only.
+1. `from_pretrained` accepts `dtype=`, `revision=` and `device_map=` on both Auto classes: **closed**.
+2. Real tokenizer call (`BatchEncoding`, `.to(device)`, `["input_ids"]`, plain `str`): **closed**
+   (verified on both MPS and CUDA).
+3. `model.generate` kwargs, list `eos_token_id`, and `batch_size > 1` left-padding on real weights:
+   **closed** (controlled `batch_size=1` vs `batch_size=2` greedy test on L40S with
+   `prompt_tokens=[4484, 4559]` — 75 tokens of left-padding — produced clean valid gene calls on
+   both rows, `kept=0.977`, `unk=1/3`, matching the opening 120–154 chars before CUDA bf16 cuBLAS
+   batch-size drift; zero pad leakage).
+4. **Greedy parity (`do_sample=False`), local `TransformersRunner` vs served vLLM in bf16:**
+   **disproved for bit-identity; prefix-matched then diverges on bf16 numerics.** On the same L40S
+   in bf16: `k562_myc_c0` matched for `209/6034` chars (`finish=stop` on both, `calls 819 vs 675`,
+   `max_lfc_diff=0.834`); `tahoe_pano_c0` (`cap=2048`) matched for `116/7416` chars (`calls 996 vs 997`);
+   `tahoe_pano_c1` (`cap=2048`) matched for `30/7470` chars (`calls 1006 vs 1003`). Same engine
+   `batch_size=1` vs `batch_size=2` on CUDA bf16 also diverges after `120–154` chars.
+5. `convert_tokens_to_ids` for an unknown token returns unk id (3): **closed**.
+6. Setting `tokenizer.padding_side = "left"` after loading is honoured: **closed**.
+7. `torch.inference_mode` and tensor `.tolist()`/`.shape` behaviour: **closed** on MPS and CUDA.
+   `set_seed` repeatability across runs remains **open**.
+8. bfloat16, memory and accelerator throughput: **closed** on MPS (`M4 Pro 24 GB`, `device_map="mps"`,
+   8s load, ~6 tok/s; `device_map="auto"` silently offloads and stalls, now warned on) and CUDA
+   (`L40S 46 GiB`, `device_map="cuda"`, 22s load, `17.6 GiB` VRAM, ~16.5 tok/s vs vLLM's ~65 tok/s
+   single-stream and 673 tok/s at `conc=16`).
+9. With `device_map="auto"` and `accelerate` missing, real `transformers` raises `ImportError`
+   mapped to `MissingExtraError`: **open — needs an environment without `accelerate`**, not weights.
+10. Pinned checkpoint tokenizer yields 4 canary tokens (`['+', 'TP53', '▁-', 'MYC']`), single BOS,
+    single `<turn|>` (eos=1, turn=106, pad=0): **closed**.
+11. Splatting `BatchEncoding` into `generate` passes only `input_ids` and `attention_mask`: **closed**.
 
 
 ## Measured by hand, not by a test
@@ -103,11 +109,21 @@ True when measured; nothing in this repository would notice if they stopped bein
   prompt for it lists the wrong symbols against the right values, with no error raised.
   Network-tier tests confirm all thirteen decoders load, not that their gene order is right.
 - **Only `uM` concentrations** have been shown in the training prompts; other units are refused.
-- **Sampled output is not reproducible across runners.** Greedy decoding
-  (`GenerationConfig(do_sample=False)`) is the only setting where two runs should agree, and
-  even that has not been compared across paths.
-- **Other architectures.** Golden files were captured on arm64. An x86 run of the full suite has
-  not happened.
+- **Sampled and bf16 greedy output are not bit-identical across runners (or batch sizes).** Even
+  under `GenerationConfig(do_sample=False)`, bf16 kernel differences between vLLM (`TRITON_ATTN` +
+  `torch.compile`) and `transformers` (and between `batch_size=1` and `batch_size=2` on CUDA) match
+  for the opening prefix (~30–209 chars) and then diverge.
+- **Other architectures.** Golden files and offline/network pytest suites were run on arm64 only.
+  The live GPU runs ran on x86_64 Linux, but the pytest suite itself has no x86 CI job yet.
+- **All 13 decoders live sanity check (2026-12-02, L40S, vLLM 0.34.0):** All 13 decoders generated
+  in one parallel wave (`conc=13`), using bundled controls for `k562`/`tahoe` and a synthetic uniform
+  log1p baseline for the other 11. `k562`, `tahoe`, `norman`, `parse`, `vcc` had `unknown=0`;
+  `emeraldbay` had `1`; `hepg2` (`7`), `tisch` (`114`), `sciplex` (`134`), `rpe1` (`221`), `jurkat`
+  (`225`) had moderate unknowns; smaller-panel decoders `l1000` (11,923 genes: `916` unknown,
+  `kept=0.500`) and `dong` (14,985 genes: `1,486` unknown, `kept=0.434`) emitted real HGNC symbols
+  outside their smaller panels on the synthetic baseline. No decoder showed a corrupted vocabulary,
+  though exact gene *order* for the 11 control-less decoders still cannot be cross-checked against an
+  independent upstream file.
 - **Scientific accuracy.** Nothing here measures how close predictions are to real experiments.
   The model card reports margins over the mean-shift baseline that vary from large to inside the
   error bars depending on the benchmark; that is why `Prediction.baseline` is always exposed.
@@ -121,16 +137,17 @@ option is deprecated` whenever it is handed a pandas DataFrame, and again when w
 `DataFrame`s to `AnnData`, or call `write_h5ad` on the result. It is anndata's to fix; this
 library does not suppress it.
 
-## What the next GPU run fills in
+## GPU verification run (2026-12-02, Modal L40S)
 
 | Field | Value |
 |---|---|
-| Date | |
-| Hardware / driver | |
-| `transformers` / `torch` versions | |
-| Server and version (vLLM / SGLang / llama.cpp) | |
-| Local runner start-up check passes | |
-| Served runner start-up check passes | |
-| Greedy output, local vs served: identical? | |
-| Items closed (numbers from the lists above) | |
-| Items disproved | |
+| Date | 2026-12-02 |
+| Hardware / driver | NVIDIA L40S (46,068 MiB) / driver `620.70.06` (x86_64 Linux, CUDA 12.4) |
+| `transformers` / `torch` versions | `5.22.2` / `2.14.0` (Modal L40S); `5.25.1` / `2.15.0` (M4 Pro MPS) |
+| Server and version | `vllm 0.34.0` (`TRITON_ATTN`, `VLLM_USE_FLASHINFER_SAMPLER=0`, 14.63 GiB weights, 22.77 GiB KV cache / 52.88× max concurrency at 16k ctx); SGLang / llama.cpp untested |
+| Throughput (L40S) | vLLM: ~65 tok/s (`conc=1`), 452.8 tok/s (`conc=8`), 673.4 tok/s (`conc=16`, 13 active); `TransformersRunner`: ~16.5 tok/s (`batch_size=1`), 17.6 GiB VRAM |
+| Local runner start-up check passes | yes (MPS + CUDA) |
+| Served runner start-up check passes | yes (`100.6 ms`, all 5 checks) |
+| Greedy output, local vs served: identical? | **No** (bf16 kernel divergence after 30–209 char identical prefix; `k562_myc_c0` `max_lfc_diff=0.834`, `calls 819 vs 675`) |
+| Items closed | Served path vLLM serving, `/tokenize`, 5-check preflight, concurrency/slot alignment; Local path items 1–3 (incl. `batch_size=2` left-padding), 5–8 (CUDA + MPS), 10–11 |
+| Items disproved | Bit-identical greedy output between vLLM and `TransformersRunner` (and `batch_size=1` vs `batch_size=2`) in bf16 |
