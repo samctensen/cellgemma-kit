@@ -21,7 +21,15 @@ anndata = ["anndata"]
 all = ["httpx", "torch", "transformers", "accelerate", "anndata"]
 
 [dependency-groups]
-dev = ["pytest", "hypothesis", "ruff", "pyright"]
+dev = [
+    "pytest",
+    "hypothesis",
+    "ruff",
+    "pyright",
+    # The hub-error tests construct httpx2.Response objects; declared here so we do not
+    # depend on huggingface_hub's choice of HTTP client staying put.
+    "httpx2",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cellgemma_kit"]
