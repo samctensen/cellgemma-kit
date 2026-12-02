@@ -1058,36 +1058,60 @@ git commit -m "feat: response parsing that reports rather than discards"
 
 ```python
 def test_feature_row_layout_is_is_up_rank_nup_ndown_then_task_one_hot(small_index):
-    r = parse_response("+MYC -TP53", small_index)
+    r = parse_response("+MYC -TP53", small_index, finish_reason="stop")
     f = featurize(r)
     assert f.shape == (2, 12)
     assert list(f[0]) == [1.0, 0.0, 1.0, 1.0] + list(TASK_MEAN_GLOBAL_RESIDUAL)
 
+def test_featurize_matches_the_cards_matrix_row_for_row_on_a_duplicate(small_index):
+    # Mandatory parity test. The card emits 3 rows here (MYC@0, MYC@1, EGFR@2) and the
+    # kit 2 (MYC@0, EGFR@2), and n_up is 3 in every row -- len(r.up) is 2 and is NOT
+    # the count the decoder is given.
+    r = parse_response("+MYC +MYC +EGFR", small_index, finish_reason="stop")
+    card = _card_feature_rows("+MYC +MYC +EGFR")   # same helper as tests/test_parse.py
+    f = featurize(r)
+    assert len(card) == 3
+    assert f.shape == (2, 12)
+    np.testing.assert_allclose(f[:, :4], np.array([card[0], card[2]], dtype=np.float32))
+    np.testing.assert_allclose(f[0, 4:], np.array(TASK_MEAN_GLOBAL_RESIDUAL, dtype=np.float32))
+
 def test_decode_uses_the_baseline_not_the_raw_control_as_decoder_input(mini_ctx, monkeypatch):
     seen = {}
     monkeypatch.setattr(mini_ctx.decoder, "__call__", lambda f, c: seen.setdefault("ctrl", c) * 0)
-    decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     np.testing.assert_allclose(seen["ctrl"], mini_ctx.baseline(mini_ctx.control(0))[[mini_ctx.genes.position("MYC")]])
 
 def test_unlisted_genes_get_zero_residual_so_expression_equals_baseline(mini_ctx):
-    pred = decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     others = [i for i in range(len(mini_ctx.genes)) if i != mini_ctx.genes.position("MYC")]
     np.testing.assert_allclose(pred.expression[others], pred.baseline[others])
 
+def test_residual_lands_on_the_called_gene_not_on_the_rows_position(mini_ctx):
+    # The kit's matrix is shorter than the card's, so row index != call index in general.
+    r = parse_response("+MYC +MYC -TP53", mini_ctx.genes, finish_reason="stop")
+    pred = decode(r, a_prompt(mini_ctx), mini_ctx)
+    changed = {i for i in range(len(mini_ctx.genes)) if pred.expression[i] != pred.baseline[i]}
+    assert changed <= {mini_ctx.genes.position("MYC"), mini_ctx.genes.position("TP53")}
+
 def test_lfc_is_expression_minus_control(mini_ctx):
-    pred = decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     np.testing.assert_allclose(pred.lfc, pred.expression - pred.control)
 
 def test_decode_refuses_a_prompt_built_for_another_decoder(mini_ctx, mini_ctx_sm):
     with pytest.raises(ContextMismatchError):
-        decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx_sm), mini_ctx)
+        decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx_sm), mini_ctx)
+
+def test_decode_refuses_a_truncated_response_even_after_a_non_strict_parse(mini_ctx):
+    r = parse_response("+MYC", mini_ctx.genes, finish_reason="length", strict=False)
+    with pytest.raises(TruncatedGenerationError):
+        decode(r, a_prompt(mini_ctx), mini_ctx)
 
 def test_to_dict_round_trips_through_json(mini_ctx):
-    pred = decode(parse_response("+MYC", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     assert json.loads(json.dumps(pred.to_dict()))["provenance"]["decoder"] == mini_ctx.spec.name
 
 def test_top_by_lfc_is_sorted_descending_by_absolute_change(mini_ctx):
-    pred = decode(parse_response("+MYC -TP53", mini_ctx.genes), a_prompt(mini_ctx), mini_ctx)
+    pred = decode(parse_response("+MYC -TP53", mini_ctx.genes, finish_reason="stop"), a_prompt(mini_ctx), mini_ctx)
     assert [abs(v) for _, v in pred.top(2)] == sorted((abs(v) for _, v in pred.top(2)), reverse=True)
 ```
 
@@ -1098,7 +1122,11 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement `featurize`, `decode` and `prediction.py`**
 
-`featurize` emits one row per call: `[is_up, rank, n_up, n_down] + TASK_MEAN_GLOBAL_RESIDUAL`, iterating up-calls then down-calls to match the card's ordering. `decode` checks `prompt.decoder == ctx.spec.name` and `prompt.genes_fingerprint == ctx.genes.fingerprint` first, scatters the decoder's output into a zero residual vector at the called indices, and builds `Prediction` with `expression = prompt.baseline + residual` and `lfc = expression - prompt.cell.expression`. `to_dict(arrays=True)` emits lists; `arrays=False` omits the vectors and keeps the report and provenance, for queue payloads.
+`featurize` is a thin adapter over `RankedResponse.decoder_features()`, which already emits `(is_up, rank, n_up, n_down)` per kept call in the card's up-then-down order with the card's counts: build the `float32` array from it and append `TASK_MEAN_GLOBAL_RESIDUAL` to every row. It must **not** recompute the counts — `len(response.up)` is not `n_up`, and the whole point of `decoder_features()` is that no consumer picks the wrong one.
+
+`decode` checks `prompt.decoder == ctx.spec.name` and `prompt.genes_fingerprint == ctx.genes.fingerprint` first, then refuses `response.report.truncated` (a non-strict parse lets a truncated response through, and a truncated ranking decodes every value wrongly). It scatters the decoder's output into a zero residual vector **at each call's own gene index**: row `i` of the feature matrix belongs to element `i` of `(*response.up, *response.down)`, so take that call's index. Never assume the matrix is `n_up + n_down` rows long — duplicates are dropped, so it is shorter than the card's whenever the model repeats a gene. Then build `Prediction` with `expression = prompt.baseline + residual` and `lfc = expression - prompt.cell.expression`. `to_dict(arrays=True)` emits lists; `arrays=False` omits the vectors and keeps the report and provenance, for queue payloads.
+
+`decode` takes a keyword-only `provenance: Provenance | None = None` (ruling F4): `None` builds one with `runner="unspecified"` and a default `GenerationConfig`; `CellGemma` passes the real one in Task 15.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
