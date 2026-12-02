@@ -351,8 +351,20 @@ Stage-2 semantics [raw-card, verified against the card's torch module]:
   else `c * (exp(min(x / c, 88)) - 1)`; then `+ eps`.
 - `predicted = baseline + residual` (residual is zero for genes the LM did not list); `lfc = predicted - control`. Since
   inputs are log1p-transformed, that difference is already a log fold change.
-- The NumPy port must read `running_mean`, `running_var`, `weight`, `bias` and `eps` for the BatchNorm from the
+- The NumPy port must read `running_mean`, `running_var`, `weight` and `bias` for the BatchNorm from the
   safetensors and apply the eval-mode affine transform; there is no training path to replicate.
+
+  > **Corrected in Task 9.** This line originally also said to read `eps` from the
+  > safetensors. There is no such tensor — `eps` is a constructor argument to
+  > `nn.BatchNorm1d`, not state, so it is never serialised. The real `k562` checkpoint
+  > holds 18 tensors and none is named `eps`. The port hardcodes torch's default of
+  > `1e-5`, which is what the card's unmodified `nn.BatchNorm1d(...)` call uses, and
+  > golden parity corroborates it to 1.2e-6.
+  >
+  > The same checkpoint stores the BatchNorm **twice**, under both `bn0.*` and `mlp.0.*`,
+  > with byte-identical values — an artefact of the card's module being registered under
+  > two names (`layers = [self.bn0]`, then `self.mlp = nn.Sequential(*layers, …)`). The
+  > port loads `mlp.0.*` and raises if the `bn0.*` copy ever disagrees.
 
 ```python
 # prediction.py
