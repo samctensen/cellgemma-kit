@@ -33,6 +33,8 @@ dev = [
     "httpx2",
     # The AnnData adapter is tested against the real library, never a stub.
     "anndata",
+    # Only scripts/build_cell_parts.py uses scipy (spectral clustering + k-means).
+    "scipy",
 ]
 
 [tool.hatch.build.targets.wheel]

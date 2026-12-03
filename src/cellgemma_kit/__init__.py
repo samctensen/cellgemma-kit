@@ -5,6 +5,7 @@ modules, never from here, so that ``import cellgemma_kit`` pulls in neither torc
 """
 
 from cellgemma_kit import errors
+from cellgemma_kit.cell_parts import CellPart, CellParts, load_cell_parts
 from cellgemma_kit.context import DecoderContext, load_context
 from cellgemma_kit.decoder import decode
 from cellgemma_kit.genes import GeneIndex
@@ -28,6 +29,8 @@ from cellgemma_kit.runners.base import GenerationConfig
 __all__ = [
     "DECODERS",
     "CellGemma",
+    "CellPart",
+    "CellParts",
     "CellProfile",
     "Clinical",
     "Combination",
@@ -52,6 +55,7 @@ __all__ = [
     "decoders_for",
     "errors",
     "get_decoder",
+    "load_cell_parts",
     "load_context",
     "parse_response",
 ]

@@ -455,11 +455,12 @@ def test_a_real_predictions_to_dict_round_trips_through_json(
 # --- the public surface -------------------------------------------------------------------
 
 _EXPECTED_EXPORTS = {
-    "CellGemma", "PredictionRequest", "PredictionFailure", "Prediction", "Provenance",
-    "CellProfile", "GeneIndex", "GeneKnockdown", "GeneActivation", "SmallMolecule", "Cytokine",
-    "Clinical", "RawPerturbation", "Combination", "DecoderSpec", "DECODERS", "get_decoder",
-    "decoders_for", "DecoderContext", "load_context", "Prompt", "build_prompt", "RankedResponse",
-    "ParseReport", "parse_response", "decode", "GenerationConfig", "errors",
+    "CellGemma", "CellPart", "CellParts", "load_cell_parts", "PredictionRequest",
+    "PredictionFailure", "Prediction", "Provenance", "CellProfile", "GeneIndex", "GeneKnockdown",
+    "GeneActivation", "SmallMolecule", "Cytokine", "Clinical", "RawPerturbation", "Combination",
+    "DecoderSpec", "DECODERS", "get_decoder", "decoders_for", "DecoderContext", "load_context",
+    "Prompt", "build_prompt", "RankedResponse", "ParseReport", "parse_response", "decode",
+    "GenerationConfig", "errors",
 }  # fmt: skip
 
 
